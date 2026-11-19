@@ -111,6 +111,53 @@ def test_reversed_variations_do_not_default_select_each_others_performers():
         assert reviewed.change_set.final_metadata.artists == ()
 
 
+def test_numbered_variations_with_swapped_titles_and_durations_require_performer_review():
+    files = (local(1, "Variation A", 100, number=1), local(2, "Variation B", 106, number=2))
+    candidate = release(("Variation B", "Variation A"), (106, 100))
+    lookup, selected = select(files, candidate)
+
+    assert lookup.release_ranking.entries[0].result.classification is MatchClassification.HIGH
+    assert len(selected.reviewed_files) == 2
+    for reviewed in selected.reviewed_files:
+        artist = next(review for review in reviewed.reviews if review.field is MetadataField.ARTISTS)
+        assert artist.decision is FieldDecisionKind.UNRESOLVED
+        assert artist.requires_review
+        assert reviewed.change_set.final_metadata.artists == ()
+
+    mapping = selected.track_mapping
+    assert mapping.classification is MatchClassification.REVIEW
+    assert MatchReasonCode.TRACK_MAPPING_AMBIGUOUS in mapping.reason_codes
+    assert len(mapping.mappings) == 2
+    for pair in mapping.mappings:
+        assert pair.classification is MatchClassification.REVIEW
+        assert MatchReasonCode.TRACK_MAPPING_AMBIGUOUS in pair.reason_codes
+
+
+@pytest.mark.parametrize("extra_local_title,extra_provider_title", [
+    ("Variation C", "Finale"),
+    ("Finale", "Variation C"),
+])
+def test_numbered_swap_keeps_unrelated_files_and_provider_tracks_unmatched(extra_local_title, extra_provider_title):
+    files = (
+        local(1, "Variation A", 100, number=1),
+        local(2, "Variation B", 105, number=2),
+        local(3, extra_local_title, 105),
+    )
+    candidate = release(("Variation B", "Variation A", extra_provider_title), (105, 100, 105))
+    medium = candidate.media[0]
+    tracks = (*medium.tracks[:2], replace(medium.tracks[2], track_number=None))
+    candidate = replace(candidate, media=(replace(medium, tracks=tracks),))
+
+    lookup, selected = select(files, candidate)
+
+    assert lookup.release_ranking.entries[0].result.classification is MatchClassification.HIGH
+    assert all(reviewed.change_set.final_metadata.artists == () for reviewed in selected.reviewed_files)
+    mapping = selected.track_mapping
+    assert mapping.unmatched_local_file_ids == ("local-3",)
+    assert mapping.unmatched_provider_indexes == (2,)
+    assert all(pair.classification is MatchClassification.REVIEW for pair in mapping.mappings)
+
+
 @pytest.mark.parametrize("finding,score", [("R1", 100), ("R2", 85)])
 def test_ambiguous_identity_cannot_default_select_a_missing_performer(finding, score):
     files, candidate = repeated_fixture(finding)

@@ -63,6 +63,16 @@ class _AlignmentResult:
     ambiguous_local_indexes: frozenset[int]
 
 
+@dataclass(frozen=True)
+class _NumberedAnchors:
+    pairs: _PairIndexes = ()
+    swapped_local_indexes: frozenset[int] = frozenset()
+    swapped_provider_indexes: frozenset[int] = frozenset()
+
+
+_NO_NUMBERED_ANCHORS = _NumberedAnchors()
+
+
 # The mapper first selects numbered anchors, then aligns the remaining
 # ordered sequences with gaps. Every chosen pair retains the evidence used
 # to score it, so partial matches can be reviewed without rerunning a search.
@@ -327,13 +337,8 @@ def _evidence(code: MatchReasonCode, contribution: float, detail: str) -> MatchE
     return MatchEvidence(code=code, contribution=contribution, detail=detail)
 
 
-def _clean_text(value: object) -> str | None:
-    if not isinstance(value, str):
-        return None
-
-    cleaned = " ".join(value.split())
-
-    return cleaned or None
+def _normalised_provider_titles(track: ProviderTrack) -> tuple[str, ...]:
+    return tuple(normalise_for_matching(title.value) for title in track.titles if title.value.strip())
 
 
 def _positive_integer(value: object) -> int | None:
@@ -364,11 +369,7 @@ def _title_dimension(
 ) -> _ContentDimension:
     local_title = effective_local_title(local)
     weight = policy.track_mapping.title_weight
-    provider_titles = tuple(
-        cleaned
-        for title in provider.titles
-        if (cleaned := _clean_text(title.value)) is not None
-    )
+    provider_titles = _normalised_provider_titles(provider)
 
     if local_title is None or not provider_titles:
         return _ContentDimension(
@@ -384,11 +385,7 @@ def _title_dimension(
     # comparison, without averaging a correct title with unrelated translations
     # or changing any original text that may later be proposed.
     local_comparison = normalise_for_matching(local_title)
-    similarities = tuple(
-        ratio(local_comparison, normalise_for_matching(title)) / 100.0
-        for title in provider_titles
-    )
-    similarity = max(similarities, default=0.0)
+    similarity = max(ratio(local_comparison, title) for title in provider_titles) / 100.0
     exact = similarity == 1.0
     code = MatchReasonCode.TRACK_TITLE_EXACT if exact else MatchReasonCode.TRACK_TITLE_SIMILARITY
 
@@ -630,18 +627,61 @@ def _build_assessment_matrix(
     )
 
 
-def _anchor_candidates(
+type _TrackContent = tuple[str, float]
+
+
+def _swapped_numbered_tracks(
+    numbered_pairs: Sequence[_PairIndex],
+    local_files: tuple[LocalMediaFile, ...],
+    provider_tracks: tuple[ProviderTrack, ...],
+) -> frozenset[int]:
+    # A reverse entry means two files each match the other number's title
+    # and duration. Compare actual seconds, including differences small
+    # enough to earn full credit in the ordinary duration score.
+    by_content: dict[tuple[_TrackContent, _TrackContent], list[int]] = {}
+    mismatches: dict[tuple[_TrackContent, _TrackContent], list[int]] = {}
+    for pair in numbered_pairs:
+        local = local_files[pair.local_index]
+        provider = provider_tracks[pair.provider_index]
+        title = effective_local_title(local)
+        duration = local.read_result.stream_info.duration_seconds
+        if title is None or duration is None or provider.duration_seconds is None:
+            continue
+
+        local_content = (normalise_for_matching(title), duration)
+        provider_contents = {(variant, provider.duration_seconds) for variant in _normalised_provider_titles(provider)}
+        matches_own_number = local_content in provider_contents
+
+        for provider_content in provider_contents - {local_content}:
+            comparison = (local_content, provider_content)
+            by_content.setdefault(comparison, []).append(pair.local_index)
+            if not matches_own_number:
+                mismatches.setdefault(comparison, []).append(pair.local_index)
+
+    # One file may have an exact alias at both numbers. Include it if a
+    # swap explains its partner; keep pairs that already explain both files.
+    swapped: set[int] = set()
+    for (local_content, provider_content), indexes in mismatches.items():
+        partners = by_content.get((provider_content, local_content))
+        if partners:
+            swapped.update(indexes)
+            swapped.update(partners)
+
+    return frozenset(swapped)
+
+
+def _numbered_anchors(
     local_files: tuple[LocalMediaFile, ...],
     provider_tracks: tuple[ProviderTrack, ...],
     assessments: _AssessmentMatrix,
     policy: MatchingPolicy,
-) -> _PairIndexes:
+) -> _NumberedAnchors:
     local_numbers = tuple(_local_number(file) for file in local_files)
     provider_numbers = tuple(_provider_number(track) for track in provider_tracks)
     local_number_counts = Counter(item.number for item in local_numbers)
     provider_number_counts = Counter(provider_numbers)
     provider_indexes = {number: index for index, number in enumerate(provider_numbers)}
-    candidates: list[_PairIndex] = []
+    numbered_pairs: list[_PairIndex] = []
 
     for local_index, local_number in enumerate(local_numbers):
         if local_number.number is None or local_number.source is None:
@@ -656,18 +696,23 @@ def _anchor_candidates(
             continue
 
         provider_index = provider_indexes[local_number.number]
-        assessment = assessments[local_index][provider_index]
+        numbered_pairs.append(_PairIndex(local_index=local_index, provider_index=provider_index))
 
-        # An anchor becomes a hard ordering boundary for every later pair.
-        # Both tag and filename numbers therefore need independent content
-        # support. A discount on a filename score alone does not make forcing
-        # an uncorroborated hint safe; such hints stay reviewable suggestions.
-        if not _has_high_content_confidence(assessment, policy):
-            continue
-
-        candidates.append(_PairIndex(local_index=local_index, provider_index=provider_index))
-
-    return tuple(candidates)
+    # Inspect both sides of a swap before applying the HIGH threshold: even
+    # a lower-scoring numbered pair can contradict its would-be anchor.
+    swapped = _swapped_numbered_tracks(numbered_pairs, local_files, provider_tracks)
+    candidates = tuple(
+        pair for pair in numbered_pairs
+        if pair.local_index not in swapped
+        and _has_high_content_confidence(assessments[pair.local_index][pair.provider_index], policy)
+    )
+    return _NumberedAnchors(
+        pairs=_select_anchor_chain(candidates),
+        swapped_local_indexes=swapped,
+        swapped_provider_indexes=frozenset(
+            pair.provider_index for pair in numbered_pairs if pair.local_index in swapped
+        ),
+    )
 
 
 def _select_anchor_chain(candidates: _PairIndexes) -> _PairIndexes:
@@ -821,11 +866,19 @@ def _segment_candidates(
     provider_start: int,
     provider_end: int,
     policy: MatchingPolicy,
+    anchors: _NumberedAnchors = _NO_NUMBERED_ANCHORS,
 ) -> _SegmentCandidates:
     candidates: list[_PairIndex] = []
 
     for local_index in range(local_start, local_end):
+        local_is_swapped = local_index in anchors.swapped_local_indexes
         for provider_index in range(provider_start, provider_end):
+            # Either side of a numbered swap may still need a suggestion.
+            # Keep both sides within the dispute so an unrelated file cannot
+            # take its performer, or lose its own track to a disputed file.
+            if local_is_swapped != (provider_index in anchors.swapped_provider_indexes):
+                continue
+
             if _is_eligible_pair(assessments[local_index][provider_index], policy):
                 candidates.append(_PairIndex(local_index=local_index, provider_index=provider_index))
 
@@ -838,6 +891,7 @@ def _segment_candidates(
         for pair in plausible
         if pair in row_preferences
         and pair in column_preferences
+        and pair.local_index not in anchors.swapped_local_indexes
         and _has_high_content_confidence(assessments[pair.local_index][pair.provider_index], policy)
     )
 
@@ -917,6 +971,7 @@ def _align_segment(
     provider_start: int,
     provider_end: int,
     policy: MatchingPolicy,
+    anchors: _NumberedAnchors = _NO_NUMBERED_ANCHORS,
 ) -> _AlignmentResult:
     local_count = local_end - local_start
     provider_count = provider_end - provider_start
@@ -928,6 +983,7 @@ def _align_segment(
         provider_start=provider_start,
         provider_end=provider_end,
         policy=policy,
+        anchors=anchors,
     )
     ambiguous = segment.ambiguous_local_indexes
     permitted_pairs = segment.permitted
@@ -997,14 +1053,14 @@ def _align_segment(
 
 def _align_around_anchors(
     assessments: _AssessmentMatrix,
-    anchors: _PairIndexes,
+    anchors: _NumberedAnchors,
     *,
     local_count: int,
     provider_count: int,
     policy: MatchingPolicy,
 ) -> _AlignmentResult:
     pairs: list[_PairIndex] = []
-    ambiguous: set[int] = set()
+    ambiguous = set(anchors.swapped_local_indexes)
     previous_local = -1
     previous_provider = -1
 
@@ -1013,7 +1069,7 @@ def _align_around_anchors(
     # without creating a fictitious match beyond either sequence.
     endpoint = _PairIndex(local_index=local_count, provider_index=provider_count)
 
-    for anchor in (*anchors, endpoint):
+    for anchor in (*anchors.pairs, endpoint):
         segment = _align_segment(
             assessments,
             local_start=previous_local + 1,
@@ -1021,6 +1077,7 @@ def _align_around_anchors(
             provider_start=previous_provider + 1,
             provider_end=anchor.provider_index,
             policy=policy,
+            anchors=anchors,
         )
         pairs.extend(segment.pairs)
         ambiguous.update(segment.ambiguous_local_indexes)
@@ -1046,11 +1103,18 @@ def _mapping_classification(
     return MatchClassification.REVIEW
 
 
-def _mapping_evidence(assessment: _PairAssessment, *, order_conflict: bool) -> tuple[MatchEvidence, ...]:
+def _mapping_evidence(
+    assessment: _PairAssessment, *, order_conflict: bool, numbered_swap: bool,
+) -> tuple[MatchEvidence, ...]:
     if order_conflict:
+        detail = (
+            "The track numbers and content disagree: each file's title and duration exactly match the other's "
+            "numbered track. Check these assignments in Map tracks."
+            if numbered_swap else
+            "Supported track identities cross in sequence order. Check this assignment in Map tracks."
+        )
         return (*assessment.evidence, _evidence(
-            MatchReasonCode.TRACK_MAPPING_AMBIGUOUS, 0.0,
-            "Supported track identities cross in sequence order. Check this assignment in Map tracks.",
+            MatchReasonCode.TRACK_MAPPING_AMBIGUOUS, 0.0, detail,
         ))
 
     if assessment.support_dimension_count > 0:
@@ -1185,9 +1249,7 @@ def map_tracks(
     locals_tuple = ordered.files
     medium = release.media[selected_medium_index]
     assessments = _build_assessment_matrix(locals_tuple, medium.tracks, policy)
-    anchors = _select_anchor_chain(
-        _anchor_candidates(locals_tuple, medium.tracks, assessments, policy)
-    )
+    anchors = _numbered_anchors(locals_tuple, medium.tracks, assessments, policy)
     alignment = _align_around_anchors(
         assessments,
         anchors,
@@ -1213,6 +1275,7 @@ def map_tracks(
             evidence=_mapping_evidence(
                 assessments[pair.local_index][pair.provider_index],
                 order_conflict=pair.local_index in alignment.ambiguous_local_indexes,
+                numbered_swap=pair.local_index in anchors.swapped_local_indexes,
             ),
         )
         for pair in alignment.pairs

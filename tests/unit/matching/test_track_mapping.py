@@ -20,9 +20,9 @@ from metadata_polisher.matching.release_scoring import MatchClassification, Matc
 from metadata_polisher.matching.track_mapping import (
     TrackMappingResult,
     _align_segment,
-    _anchor_candidates,
     _AssessmentMatrix,
     _build_assessment_matrix,
+    _numbered_anchors,
     _PairIndex,
     _segment_candidates,
     map_tracks,
@@ -360,6 +360,62 @@ def test_crossing_exact_titles_cannot_approve_weaker_same_order_pairs() -> None:
     assert set(mapping_pairs(result)) <= {("a", 0), ("b", 2), ("c", 1), ("d", 3)}
 
 
+@pytest.mark.parametrize("last_duration,ambiguous_files,high_files", [
+    pytest.param(100.0, {"a", "b"}, {"middle"}, id="reciprocal-exact-content"),
+    pytest.param(100.01, set(), {"a", "middle"}, id="one-duration-only-close"),
+])
+def test_numbered_swap_considers_provider_aliases_and_reviewable_number_pairs(
+    last_duration: float, ambiguous_files: set[str], high_files: set[str],
+) -> None:
+    # Only the first variation would qualify as a numbered anchor. The other
+    # has a filename number, and a reliable unrelated track separates them.
+    local = (
+        make_local("a", title="Variation A", tagged_number=1, duration=100),
+        make_local("middle", title="Interlude", tagged_number=2, duration=45),
+        make_local("b", title="Variation B", tagged_number=None, filename_number=3, duration=106),
+    )
+    first = make_provider(1, "変奏曲 乙", duration=106)
+    release = make_release(
+        replace(first, titles=(*first.titles, LocalisedText("ＶＡＲＩＡＴＩＯＮ  Ｂ", "en", "Latn"))),
+        make_provider(2, "Interlude", duration=45),
+        make_provider(3, "Variation A", duration=last_duration),
+    )
+
+    result = map_tracks(local, release, selected_medium_index=0)
+
+    assert mapping_pairs(result) == (("a", 0), ("middle", 1), ("b", 2))
+    assert {
+        pair.local_file_id for pair in result.mappings if pair.classification is MatchClassification.HIGH
+    } == high_files
+    assert {
+        pair.local_file_id for pair in result.mappings if MatchReasonCode.TRACK_MAPPING_AMBIGUOUS in pair.reason_codes
+    } == ambiguous_files
+    assert (MatchReasonCode.TRACK_MAPPING_AMBIGUOUS in result.reason_codes) == bool(ambiguous_files)
+
+
+@pytest.mark.parametrize("second_has_own_alias,expected", [
+    (False, MatchClassification.REVIEW),
+    (True, MatchClassification.HIGH),
+])
+def test_swapped_aliases_require_review_when_only_one_number_explains_its_file(
+    second_has_own_alias: bool, expected: MatchClassification,
+) -> None:
+    local = (
+        make_local("a", title="Variation A", tagged_number=1, duration=100),
+        make_local("b", title="Variation B", tagged_number=2, duration=100),
+    )
+    first = make_provider(1, "Variation B", duration=100)
+    second = make_provider(2, "Variation A", duration=100)
+    first = replace(first, titles=(*first.titles, *second.titles))
+    if second_has_own_alias:
+        second = replace(second, titles=first.titles)
+
+    mapping = map_tracks(local, make_release(first, second), selected_medium_index=0)
+
+    assert mapping_pairs(mapping) == (("a", 0), ("b", 1))
+    assert all(pair.classification is expected for pair in mapping.mappings)
+
+
 def test_conflicting_printed_numbers_cannot_disambiguate_identical_tracks() -> None:
     local = tuple(make_local(str(i), title="Interlude", tagged_number=i) for i in (1, 2))
     release = make_release(
@@ -560,7 +616,7 @@ def test_number_only_pairs_remain_reviewable_and_cannot_force_anchors(number_sou
     assert result.mappings[0].classification is MatchClassification.REVIEW
     assert result.mappings[0].score == (100.0 if number_source == "tag" else 88.0)
     assert "TRACK_CONTENT_SUPPORT_INSUFFICIENT" in result.mappings[0].reason_codes
-    assert _anchor_candidates(local, release.media[0].tracks, assessments, DEFAULT_MATCHING_POLICY) == ()
+    assert _numbered_anchors(local, release.media[0].tracks, assessments, DEFAULT_MATCHING_POLICY).pairs == ()
 
 
 @pytest.mark.parametrize("tracks_complete,media_complete", [(False, True), (True, False), (False, False)])
@@ -620,7 +676,7 @@ def test_content_support_boundary_is_shared_by_anchors_and_classification(
     assessments = _build_assessment_matrix(local, release.media[0].tracks, policy)
 
     result = map_tracks(local, release, selected_medium_index=0, policy=policy)
-    anchors = _anchor_candidates(local, release.media[0].tracks, assessments, policy)
+    anchors = _numbered_anchors(local, release.media[0].tracks, assessments, policy).pairs
 
     assert result.mappings[0].classification is expected
     assert anchors == ((_PairIndex(local_index=0, provider_index=0),) if expected is MatchClassification.HIGH else ())
@@ -646,7 +702,7 @@ def test_close_duration_content_boundary_is_shared_by_anchors_and_classification
     assessments = _build_assessment_matrix(local, release.media[0].tracks, DEFAULT_MATCHING_POLICY)
 
     result = map_tracks(local, release, selected_medium_index=0)
-    anchors = _anchor_candidates(local, release.media[0].tracks, assessments, DEFAULT_MATCHING_POLICY)
+    anchors = _numbered_anchors(local, release.media[0].tracks, assessments, DEFAULT_MATCHING_POLICY).pairs
 
     assert result.mappings[0].classification is expected
     assert anchors == ((_PairIndex(local_index=0, provider_index=0),) if expected is MatchClassification.HIGH else ())
