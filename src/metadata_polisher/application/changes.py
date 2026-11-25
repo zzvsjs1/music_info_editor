@@ -292,6 +292,11 @@ class FileChangeSet:
         """Expose validation classification directly to apply and UI callers."""
         return self.validation.status
 
+    @property
+    def rename_requested(self) -> bool:
+        """Count a queued destination even when validation currently blocks it."""
+        return self.rename_decision is RenameDecision.APPLY_RENAME and self.rename_preview is not None
+
 
 ChangeSet = FileChangeSet
 

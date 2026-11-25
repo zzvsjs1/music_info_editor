@@ -223,6 +223,38 @@ def test_candidate_resize_persists_without_retargeting_the_selected_medium(qtbot
         assert backend.session_state.groups[0].selected_release.identity == tuple(json.loads(initial))
 
 
+def test_candidate_details_identify_similar_releases_before_choosing(qtbot):
+    group = make_group(make_media_file("01.flac", title="Opening"))
+    releases = tuple(
+        replace(
+            make_candidate("catalogue", key, title="Shared title", media=(make_medium("Opening"),)),
+            album_artists=(artist,),
+        )
+        for key, artist in (("first", "First ensemble"), ("second", "Second ensemble"))
+    )
+    service = LookupService(ProviderCoordinator((LookupFakeProvider("catalogue", releases),)))
+    result = service.search_and_rank_group(group, RequestContext("candidate-details", "eng"))
+    reviewed = GroupState(
+        group=group, candidate_lookup=result, lookup_result=result.lookup_result,
+        release_ranking=result.release_ranking,
+    )
+    state = SessionState(root=group.files[0].path.parent, groups=(reviewed,), selection=GroupSelection(group.group_id))
+
+    with lookup_scene(qtbot, state=state) as (root, backend):
+        lookup = backend.lookupUi
+        lookup.showCandidates()
+        window = activate(root, "quickCandidateWindow")
+        table = window.findChild(QQuickItem, "quickCandidateTable")
+        for release in releases:
+            row = next(item for item in lookup.candidates if json.loads(item["id"])[2] == release.release_id)
+            lookup.selectCandidate(row["id"])
+            qtbot.waitUntil(lambda row_id=row["id"]: table.property("currentId") == row_id)
+            details = table.property("details")
+            assert table.property("showDetails") and release.album_artists[0] in details
+            assert f"Release ID: {release.release_id}" in details and release.source_url in details
+        assert not backend.executor.pending
+
+
 def test_candidate_column_menu_restores_optional_source_column(qtbot):
     state, _service = candidate_state()
 

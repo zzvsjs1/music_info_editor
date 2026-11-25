@@ -88,6 +88,24 @@ def test_unscanned_path_is_explicitly_distinguished_from_loaded_library(audit_sc
     assert "another-library" not in context.property("text")
 
 
+def test_library_headings_explain_an_empty_library_and_compact_counts(audit_scene):
+    window, backend = audit_scene
+    assert "albums" in backend.summary.lower() and "files" in backend.summary.lower()
+    assert item(window, "groupToolsButton").property("text") == "Library actions"
+    assert item(window, "compactFileActionsButton").property("text") == "File actions"
+    counts = item(window, "selectionScopeLabel")
+    assert counts.width() >= counts.implicitWidth() - 1
+    backend.set_state(SessionState(root=None))
+    assert "folder" in item(window, "groupTable").property("emptyText").lower()
+    assert not item(window, "openReviewButton").isEnabled()
+    assert item(window, "browseButton").property("highlighted")
+    item(window, "folderPath").setProperty("text", "draft-library")
+    assert item(window, "scanButton").property("highlighted")
+    assert not backend.status
+    assert not any(control.isVisible() and "Tick Include" in str(control.property("text"))
+                   for control in visual_items(window.contentItem()))
+
+
 def test_scan_button_distinguishes_a_suggestion_from_a_loaded_folder(audit_scene):
     window, backend = audit_scene
     path = item(window, "folderPath")

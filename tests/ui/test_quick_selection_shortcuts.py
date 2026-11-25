@@ -66,6 +66,20 @@ def open_review(window, backend, qtbot):
     return review
 
 
+def test_extending_selection_publishes_only_the_final_batch(selection_scene):
+    _, backend = selection_scene
+    backend.selectField("title")
+    observed = []
+    backend.changed.connect(lambda: observed.append((backend.selectedGroupIds, backend.selectedFields)))
+
+    backend.selectGroupExtended("zeta", True, False)
+    assert observed == [(["zeta", "alpha"], ["title"])]
+
+    observed.clear()
+    backend.selectFieldExtended("artists", True, False)
+    assert observed == [(["zeta", "alpha"], ["title", "artists"])]
+
+
 def test_album_select_all_keeps_current_group_anchor_and_write_membership(selection_scene, qtbot):
     window, backend = selection_scene
     original = backend.session_state
@@ -102,6 +116,30 @@ def test_album_clear_selection_keeps_current_files_and_disables_group_scope(sele
     assert not backend.lookupUi.canFind
     assert backend.includedFileIds == included
     assert backend.session_state is original
+
+
+def test_album_menu_captures_clicked_album_and_preserves_batch(selection_scene, qtbot):
+    window, backend = selection_scene
+    backend.selectGroupExtended("zeta", True, False)
+    table = window.findChild(QQuickItem, "groupTable")
+    cells = list(visual_items(table))
+    row = next(cell for cell in cells if cell.property("stableId") == "alpha" and cell.property("column") == 0)
+    point = row.mapToScene(QPointF(row.width() / 2, row.height() / 2)).toPoint()
+    QTest.mouseClick(window, Qt.MouseButton.RightButton, pos=point)
+    qtbot.wait(60)
+    assert backend.groupId == "alpha"
+    assert backend.selectedGroupIds == ["zeta", "alpha"]
+    menu = next(control for control in visual_items(window.contentItem())
+                if control.inherits("QQuickMenuItem") and control.isVisible()
+                and control.property("text") == "Disc number…")
+    QTest.mouseClick(window, Qt.MouseButton.LeftButton,
+                     pos=menu.mapToScene(QPointF(menu.width() / 2, menu.height() / 2)).toPoint())
+    qtbot.waitUntil(lambda: backend.libraryUi.discVisible)
+    assert any("Alpha" in str(control.property("text")) for control in visual_items(window.contentItem())
+               if control.isVisible() and "Disc number for" in str(control.property("text")))
+    assert backend.libraryUi.commitDisc(3)
+    assert [(g.group.group_id, g.disc_number_override) for g in backend.session_state.groups] == [
+        ("zeta", None), ("alpha", 3), ("middle", None)]
 
 
 @pytest.mark.parametrize("gesture", ["double-click", "enter"])

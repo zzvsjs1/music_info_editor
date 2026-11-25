@@ -28,6 +28,7 @@ class QuickTableModel(QSortFilterProxyModel):
     HIGHLIGHTED = IDENTITY + 1
     INCLUDED = IDENTITY + 2
     PLACEHOLDER = IDENTITY + 3
+    ROW_LABEL = IDENTITY + 4
     sortingChanged = Signal()
 
     def __init__(self, source: QAbstractItemModel, parent: QObject, *, sortable: bool = False) -> None:
@@ -114,6 +115,11 @@ class QuickTableModel(QSortFilterProxyModel):
         """Resolve current visual rows to stable identities for navigation."""
         return tuple(str(self.index(row, 0).data(self.IDENTITY)) for row in range(self.rowCount()))
 
+    def row_label(self, row: int) -> str:
+        """Expose the file, album or field name even when its column is scrolled away."""
+        column = 2 if isinstance(self.sourceModel(), FileTableModel) else 0
+        return str(super().data(self.index(row, column), Qt.ItemDataRole.DisplayRole) or "")
+
     def roleNames(self) -> dict[int, QByteArray]:
         return {
             Qt.ItemDataRole.DisplayRole: QByteArray(b"display"),
@@ -121,6 +127,7 @@ class QuickTableModel(QSortFilterProxyModel):
             self.HIGHLIGHTED: QByteArray(b"highlighted"),
             self.INCLUDED: QByteArray(b"included"),
             self.PLACEHOLDER: QByteArray(b"placeholder"),
+            self.ROW_LABEL: QByteArray(b"rowLabel"),
             Qt.ItemDataRole.ToolTipRole: QByteArray(b"tooltip"),
         }
 
@@ -139,6 +146,9 @@ class QuickTableModel(QSortFilterProxyModel):
     ) -> object | None:
         if not index.isValid():
             return None
+
+        if role == self.ROW_LABEL:
+            return self.row_label(index.row())
 
         if role in {self.IDENTITY, self.HIGHLIGHTED}:
             value = super().data(index, Qt.ItemDataRole.UserRole)

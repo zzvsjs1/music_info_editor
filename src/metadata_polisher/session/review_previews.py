@@ -71,7 +71,7 @@ def local_reviews(source: LocalMediaFile) -> ReviewedFileState:
         reviews.append(build_field_review_state(
             field=field,
             read_state=source.read_result.field_states[field],
-                existing_value=source.read_result.existing_value(field),
+            existing_value=source.read_result.existing_value(field),
             proposals=(),
         ))
 
@@ -106,21 +106,57 @@ def rename_intent(reviewed: ReviewedFileState) -> RenameDecision:
 
 
 def scoped_change_sets(
-    state: SessionState, file_ids: frozenset[str] | None = None, *, included_ids: frozenset[str] = frozenset(),
+    state: SessionState, file_ids: frozenset[str] | None = None,
 ) -> tuple[FileChangeSet, ...]:
-    """Check the displayed files against physical names and renames queued in this batch."""
-    batch_ids = None if file_ids is None else file_ids | included_ids
+    """Validate published changes against physical names and reservations in this batch."""
     batch = tuple(
         file.change_set for group in state.groups for file in group.reviewed_files
-        if file.change_set is not None and (batch_ids is None or file.file_id in batch_ids)
+        if file.change_set is not None and (file_ids is None or file.file_id in file_ids)
     )
-    # Files already included can reserve a name even when the dialogue displays
-    # a smaller selection. Only the displayed files need a projected result.
-    if file_ids is None or not included_ids:
-        return _checked_destinations(state, batch, batch)
+    return _checked_destinations(state, batch, batch)
 
-    displayed = tuple(change for change in batch if change.file_id in file_ids)
-    return _checked_destinations(state, displayed, batch)
+
+def scoped_filename_previews(
+    state: SessionState, file_ids: frozenset[str], included_ids: frozenset[str], settings: RenameSettings,
+) -> tuple[FileChangeSet, ...]:
+    """Preview local tags without publishing reviews or adding files to an Apply request."""
+    if not file_ids:
+        return ()
+
+    displayed = []
+    reservations = []
+
+    for group in state.groups:
+        if group.requires_rescan:
+            continue
+
+        by_id = {reviewed.file_id: reviewed for reviewed in group.reviewed_files}
+        for source in group.group.files:
+            reviewed = by_id.get(source.file_id)
+            change = reviewed.change_set if reviewed is not None else None
+            if source.file_id in file_ids:
+                if change is None:
+                    if reviewed is None or not reviewed.reviews:
+                        reviewed = local_reviews(source)
+                    change = _review_change_set(source, reviewed, settings, RenameDecision.KEEP_FILENAME)
+
+                displayed.append(change)
+                reservations.append(change)
+            elif source.file_id in included_ids and change is not None:
+                reservations.append(change)
+
+    return _checked_destinations(state, tuple(displayed), reservations)
+
+
+def _review_change_set(
+    source: LocalMediaFile, reviewed: ReviewedFileState, settings: RenameSettings, decision: RenameDecision,
+) -> FileChangeSet:
+    return build_change_set(
+        source, reviewed.reviews, decision if settings.enabled else RenameDecision.KEEP_FILENAME,
+        template=settings.template,
+        rename_policy=FilenameRenderPolicy(settings.minimum_track_digits, settings.minimum_disc_digits),
+        validation=ChangeValidationFacts(track_mapping_resolved=reviewed.track_mapping_resolved),
+    )
 
 
 def _checked_destinations(
@@ -187,10 +223,6 @@ def rebuild_reviewed_files(
     this pure operation uses the directory entries already known to the session.
     """
     sources = {source.file_id: source for source in group.group.files}
-    policy = FilenameRenderPolicy(
-        minimum_track_digits=rename_settings.minimum_track_digits,
-        minimum_disc_digits=rename_settings.minimum_disc_digits,
-    )
     decisions = rename_decisions or {}
     preliminary: list[ReviewedFileState] = []
 
@@ -199,18 +231,8 @@ def rebuild_reviewed_files(
     for reviewed in reviewed_files:
         decision = decisions.get(reviewed.file_id, rename_intent(reviewed))
 
-        if not rename_settings.enabled:
-            decision = RenameDecision.KEEP_FILENAME
-
         source = sources[reviewed.file_id]
-        derived_changes = build_change_set(
-            source,
-            reviewed.reviews,
-            decision,
-            template=rename_settings.template,
-            rename_policy=policy,
-            validation=ChangeValidationFacts(track_mapping_resolved=reviewed.track_mapping_resolved),
-        )
+        derived_changes = _review_change_set(source, reviewed, rename_settings, decision)
         preliminary.append(replace(reviewed, change_set=derived_changes))
 
     changes = tuple(item.change_set for item in preliminary if item.change_set is not None)

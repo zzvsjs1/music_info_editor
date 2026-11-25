@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from metadata_polisher.application.changes import ChangeIssueCode, ChangeIssueSeverity, FileChangeSet, RenameDecision
+from metadata_polisher.application.changes import ChangeIssueCode, ChangeIssueSeverity, FileChangeSet
 from metadata_polisher.domain.metadata import MetadataField, Position
 
 
@@ -139,10 +139,7 @@ def build_apply_summary(
         # A blocked requested rename still belongs in the confirmation's intended
         # counts. A Keep decision can show the same preview without requesting a
         # filename write, so preview presence alone must never count as consent.
-        rename_requested = (
-            changes.rename_decision is RenameDecision.APPLY_RENAME
-            and changes.rename_preview is not None
-        )
+        rename_requested = changes.rename_requested
         rename_count += int(rename_requested)
         write_file_count += int(bool(changes.metadata_changes) or rename_requested)
 

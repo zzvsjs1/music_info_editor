@@ -34,7 +34,6 @@ from metadata_polisher.session.review_previews import (
     complete_reviewed_files,
     complete_reviewed_files_by_id,
     local_reviews,
-    rebuild_changed_review_groups,
     rebuild_reviewed_files,
     rename_intent,
     revalidate_review_destinations,
@@ -66,6 +65,7 @@ __all__ = (
     "apply_batch_review",
     "apply_field_decision",
     "apply_rename_choices",
+    "has_safe_additions",
     "local_reviews_after_lookup_reset",
     "rebuild_reviewed_files",
     "reconcile_lookup_reviews",
@@ -207,24 +207,26 @@ def _group_for_edit(state: SessionState, group_id: str, rename_settings: RenameS
 
 def _install_reviews(
     state: SessionState,
-    group: GroupState,
-    reviewed_files: tuple[ReviewedFileState, ...],
+    selected: dict[str, ReviewedFileState],
+    changed_groups: set[str],
+    rename_settings: RenameSettings,
+    rename_decisions: dict[str, RenameDecision],
 ) -> SessionState:
-    # The worker receipt is an exact projection of its automatic decisions.
-    # Human review retains the provider evidence while replacing that projection.
-    replacement = replace(
-        group,
-        reviewed_files=reviewed_files,
-        selected_metadata=None,
-        revision=group.revision + 1,
-    )
+    groups = []
+    for group in state.groups:
+        if group.group.group_id in changed_groups:
+            # Publish the reviewed scope, including its per-file blockers. A local
+            # preview outside that scope cannot make an untouched sibling eligible.
+            reviewed = tuple(selected[source.file_id] for source in group.group.files if source.file_id in selected)
+            published = {review.file_id: review for review in group.reviewed_files}
+            rebuilt = rebuild_reviewed_files(state, group, reviewed, rename_settings, rename_decisions=rename_decisions)
+            published.update((review.file_id, review) for review in rebuilt)
+            group = replace(
+                group, reviewed_files=tuple(published.values()), selected_metadata=None, revision=group.revision + 1,
+            )
+        groups.append(group)
 
-    updated = replace(
-        state,
-        groups=tuple(replacement if item is group else item for item in state.groups),
-        revision=state.revision + 1,
-    )
-
+    updated = replace(state, groups=tuple(groups), revision=state.revision + 1)
     return record_review_action(state, revalidate_review_destinations(updated))
 
 
@@ -476,35 +478,17 @@ def apply_field_decision(
     if not isinstance(field, MetadataField):
         raise TypeError("field must be a MetadataField")
 
-    if file_id not in {source.file_id for source in group.group.files}:
+    selected = complete_reviewed_files(group, frozenset({file_id}))
+    if not selected:
         raise ValueError("The selected file no longer belongs to this group.")
 
-    revised: list[ReviewedFileState] = []
-
-    for reviewed in complete_reviewed_files(group):
-        if reviewed.file_id != file_id:
-            revised.append(reviewed)
-            continue
-
-        reviews: list[FieldReviewState] = []
-
-        for review in reviewed.reviews:
-            if review.field is field:
-                review = _choose_field_decision(review, decision, manual_value, proposal_index)
-
-            reviews.append(review)
-
-        revised.append(replace(reviewed, reviews=tuple(reviews), change_set=None))
-    rename_decisions = {
-        reviewed.file_id: reviewed.change_set.rename_decision
-        for reviewed in group.reviewed_files
-        if reviewed.change_set is not None
-    }
-
-    return _install_reviews(
-        state, group,
-        rebuild_reviewed_files(state, group, revised, rename_settings, rename_decisions=rename_decisions),
+    reviewed, = selected
+    reviews = tuple(
+        _choose_field_decision(review, decision, manual_value, proposal_index) if review.field is field else review
+        for review in reviewed.reviews
     )
+    edited = replace(reviewed, reviews=reviews, change_set=None)
+    return _install_reviews(state, {file_id: edited}, {group_id}, rename_settings, {file_id: rename_intent(reviewed)})
 
 
 def set_rename_decision(
@@ -529,38 +513,21 @@ def set_rename_decision(
     if decision is RenameDecision.APPLY_RENAME and not rename_settings.enabled:
         raise ValueError("Enable filename renaming in Settings before accepting filename changes.")
 
-    rebuilt = rebuild_reviewed_files(
-        state, group, complete_reviewed_files(group), rename_settings,
-        rename_decisions=dict.fromkeys(file_ids, decision),
-    )
-
-    return _install_reviews(state, group, rebuilt)
+    action = (BatchReviewAction.INCLUDE_RENAMES if decision is RenameDecision.APPLY_RENAME
+              else BatchReviewAction.KEEP_FILENAMES)
+    command = BatchReviewCommand(tuple(file_ids), (), state.revision, action)
+    return apply_batch_review(state, command, rename_settings).state
 
 
 def accept_safe_additions(state: SessionState, group_id: str, rename_settings: RenameSettings) -> SessionState:
     """Accept untouched missing fields with one confident choice, preserving user decisions."""
     group = _group_for_edit(state, group_id, rename_settings)
-    revised: list[ReviewedFileState] = []
+    ids = tuple(reviewed.file_id for reviewed in group.reviewed_files if reviewed.proposals)
+    if not ids:
+        return state
 
-    for reviewed in complete_reviewed_files(group):
-        reviews = tuple(
-            set_proposal_decision(review, review.proposals[0])
-            if _is_safe_addition(review)
-            else review
-            for review in reviewed.reviews
-        )
-        revised.append(replace(reviewed, reviews=reviews, change_set=None))
-
-    rename_decisions = {
-        reviewed.file_id: reviewed.change_set.rename_decision
-        for reviewed in group.reviewed_files
-        if reviewed.change_set is not None
-    }
-
-    return _install_reviews(
-        state, group,
-        rebuild_reviewed_files(state, group, revised, rename_settings, rename_decisions=rename_decisions),
-    )
+    command = BatchReviewCommand(ids, tuple(MetadataField), state.revision, BatchReviewAction.ACCEPT_SAFE_ADDITIONS)
+    return apply_batch_review(state, command, rename_settings).state
 
 
 def refresh_rename_previews(state: SessionState, rename_settings: RenameSettings) -> SessionState:
@@ -602,6 +569,20 @@ def _is_safe_addition(review: FieldReviewState) -> bool:
         and review.proposals[0].confidence is FieldConfidence.HIGH
         and ReviewReasonCode.PROPOSAL_AMBIGUOUS not in review.reason_codes
         and not review.needs_new_candidate_decision
+    )
+
+
+def _needs_track_mapping(reviewed: ReviewedFileState, review: FieldReviewState) -> bool:
+    return review.field in _TRACK_FIELDS and not reviewed.track_mapping_resolved and bool(review.proposals)
+
+
+def has_safe_additions(state: SessionState, file_ids: frozenset[str]) -> bool:
+    """Check the same evidence that the batch action accepts, without materialising local reviews."""
+    return any(
+        _is_safe_addition(review) and not _needs_track_mapping(file, review)
+        for group in state.groups if not group.requires_rescan
+        for file in group.reviewed_files if file.file_id in file_ids
+        for review in file.reviews
     )
 
 
@@ -671,13 +652,11 @@ class _BatchReviewEdits:
     affected: list[BatchReviewOutcome] = dataclass_field(default_factory=list)
     skipped: list[BatchReviewOutcome] = dataclass_field(default_factory=list)
     blocked: list[BatchReviewOutcome] = dataclass_field(default_factory=list)
-    changed_groups: set[str] = dataclass_field(default_factory=set)
 
     def record_change(self, located: ReviewFileSource, field: MetadataField | None) -> None:
         self.affected.append(BatchReviewOutcome(
             located.source.file_id, field, "Review decision updated; no files written.",
         ))
-        self.changed_groups.add(located.group.group.group_id)
 
 
 def _collect_batch_rename_edits(
@@ -750,9 +729,8 @@ def _batch_field_evidence_reason(
         return "This field cannot safely be edited."
 
     if (
-        current.field in _TRACK_FIELDS and not reviewed.track_mapping_resolved
-        and command.action in {BatchReviewAction.USE_CANDIDATE, BatchReviewAction.ACCEPT_SAFE_ADDITIONS}
-        and current.proposals
+        command.action in {BatchReviewAction.USE_CANDIDATE, BatchReviewAction.ACCEPT_SAFE_ADDITIONS}
+        and _needs_track_mapping(reviewed, current)
     ):
         return "Resolve this file's track mapping first."
 
@@ -827,7 +805,7 @@ def apply_batch_review(
         raise ValueError("A selected file no longer belongs to this library.")
 
     selected = tuple(indexed[file_id] for file_id in command.file_ids)
-    reviews = complete_reviewed_files_by_id(state)
+    reviews = complete_reviewed_files_by_id(state, frozenset(command.file_ids))
     edits = _BatchReviewEdits(
         reviews=reviews,
         rename_decisions={file_id: rename_intent(review) for file_id, review in reviews.items()},
@@ -843,32 +821,9 @@ def apply_batch_review(
     if not edits.affected:
         return BatchReviewResult(state=state, skipped=tuple(edits.skipped), blocked=tuple(edits.blocked))
 
-    groups: list[GroupState] = []
-
-    for group in state.groups:
-        if group.group.group_id in edits.changed_groups:
-            reviewed_files = tuple(edits.reviews[source.file_id] for source in group.group.files)
-            group = replace(group, selected_metadata=None, reviewed_files=reviewed_files)
-
-        groups.append(group)
-
-    staged = replace(state, groups=tuple(groups))
-    staged = rebuild_changed_review_groups(
-        staged, edits.changed_groups, rename_settings, rename_decisions=edits.rename_decisions,
-    )
-    groups = []
-
-    for group in staged.groups:
-        if group.group.group_id in edits.changed_groups:
-            group = replace(group, revision=group.revision + 1)
-
-        groups.append(group)
-
-    staged = replace(staged, revision=state.revision + 1, groups=tuple(groups))
-    updated = record_review_action(state, staged)
-
+    changed_groups = {indexed[item.file_id].group.group.group_id for item in edits.affected}
     return BatchReviewResult(
-        state=updated,
+        state=_install_reviews(state, edits.reviews, changed_groups, rename_settings, edits.rename_decisions),
         affected=tuple(edits.affected),
         skipped=tuple(edits.skipped),
         blocked=tuple(edits.blocked),

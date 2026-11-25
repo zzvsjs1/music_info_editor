@@ -72,6 +72,7 @@ class MatchReasonCode(StrEnum):
     LOCAL_YEAR_INVALID = "LOCAL_YEAR_INVALID"
     LOCAL_DISC_CONFLICT = "LOCAL_DISC_CONFLICT"
     LOCAL_DISC_TOTAL_CONFLICT = "LOCAL_DISC_TOTAL_CONFLICT"
+    LOCAL_TRACK_TOTAL_CONFLICT = "LOCAL_TRACK_TOTAL_CONFLICT"
     LOCAL_TRACK_ORDER_TAGGED = "LOCAL_TRACK_ORDER_TAGGED"
     LOCAL_TRACK_ORDER_FILENAME = "LOCAL_TRACK_ORDER_FILENAME"
     LOCAL_TRACK_ORDER_AMBIGUOUS = "LOCAL_TRACK_ORDER_AMBIGUOUS"
@@ -262,6 +263,7 @@ class LocalReleaseEvidence:
     tracks: tuple[LocalTrackEvidence, ...]
     disc_number_source: LocalEvidenceSource | None = None
     notices: tuple[LocalEvidenceNotice, ...] = ()
+    track_total: int | None = None
 
     def __post_init__(self) -> None:
         _optional_text("album_title", self.album_title)
@@ -273,6 +275,7 @@ class LocalReleaseEvidence:
         _optional_positive_integer("year", self.year)
         _optional_positive_integer("disc_number", self.disc_number)
         _optional_positive_integer("disc_total", self.disc_total)
+        _optional_positive_integer("track_total", self.track_total)
 
         if self.disc_number_source is not None and not isinstance(
             self.disc_number_source,

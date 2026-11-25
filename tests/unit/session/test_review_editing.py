@@ -429,3 +429,17 @@ def test_blank_manual_value_is_rejected_instead_of_clearing_the_field() -> None:
         )
 
     assert state.groups[0].reviewed_files == ()
+
+
+@pytest.mark.parametrize("action", ("field", "rename"))
+def test_individual_decisions_publish_only_the_selected_local_file(action):
+    first, second = make_source("first.flac"), make_source("second.flac")
+    state = make_local_session(first, second)
+    if action == "field":
+        state = apply_field_decision(
+            state, "album", first.file_id, MetadataField.TITLE, FieldDecisionKind.KEEP_EXISTING, RenameSettings(),
+        )
+    else:
+        state = set_rename_decision(state, "album", (first.file_id,), RenameDecision.APPLY_RENAME, RenameSettings())
+
+    assert tuple(review.file_id for review in state.groups[0].reviewed_files) == (first.file_id,)

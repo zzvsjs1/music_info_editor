@@ -32,6 +32,10 @@ Control {
     property int headerAlignment: Qt.AlignHCenter
     property bool stretchLastColumn: false
     property bool inclusionColumn: false
+    property bool canToggleInclusion: inclusionColumn
+    property string tableName: "Metadata fields"
+    property string currentRowName: ""
+    property var activationSelection: []
     // Sorting is opt-in: metadata fields keep their deliberate review order.
     // These indices are logical model columns, just like persisted widths.
     property bool sortable: false
@@ -56,6 +60,7 @@ Control {
 
     signal rowSelected(string stableId, bool toggle, bool extend)
     signal cellActivated(string stableId, string value, int column)
+    signal restoreActivationSelection(string stableId, var ids)
     signal contextRequested(string stableId, bool highlighted, real x, real y)
     signal valueRequested(string value)
     signal inclusionRequested(string stableId, bool included)
@@ -70,6 +75,8 @@ Control {
 
     activeFocusOnTab: true
     focusPolicy: Qt.StrongFocus
+    Accessible.role: Accessible.Table
+    Accessible.name: currentRowName ? tableName + ", " + currentRowName : tableName
 
     FontMetrics {
         id: textMetrics
@@ -322,7 +329,7 @@ Control {
             // Ctrl supplies the separate first/last-row operation above.
             root.scrollHorizontally(event.key === Qt.Key_Home ? -table.contentWidth : table.contentWidth);
             event.accepted = true;
-        } else if (event.key === Qt.Key_Space && root.inclusionColumn) {
+        } else if (event.key === Qt.Key_Space && root.canToggleInclusion) {
             root.toggleInclusionRequested();
             event.accepted = true;
         } else if (event.key === Qt.Key_A && (event.modifiers & Qt.ControlModifier)) {
@@ -557,6 +564,12 @@ Control {
                 // explanations and semantic empty-value formatting.
                 readonly property bool placeholder: Boolean(model.placeholder)
                 readonly property string tooltip: model.tooltip === undefined ? display : model.tooltip
+                readonly property string rowName: String(model.rowLabel ?? stableId)
+                readonly property bool showInclusion: column === 0 && (root.inclusionColumn || (root.canToggleInclusion && included))
+                Accessible.role: Accessible.Cell
+                Accessible.name: rowName + ", " + root.columnTitles[column] + (display ? ", " + display : "")
+                Accessible.selectable: true
+                Accessible.selected: highlighted
 
                 implicitWidth: 160
                 implicitHeight: root.rowHeight
@@ -584,7 +597,7 @@ Control {
                     anchors.fill: parent
                     anchors.leftMargin: 8
                     anchors.rightMargin: 8
-                    visible: !(root.inclusionColumn && cell.column === 0)
+                    visible: !cell.showInclusion
                     text: cell.display
                     textFormat: Text.PlainText
                     color: cell.highlighted ? palette.highlightedText
@@ -599,6 +612,8 @@ Control {
                     anchors.fill: parent
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                     hoverEnabled: true
+                    property var selectionBeforeClick: []
+                    property string clickedId: ""
 
                     onClicked: function(mouse) {
                         root.forceActiveFocus();
@@ -607,6 +622,12 @@ Control {
                             let point = cellMouse.mapToItem(root, mouse.x, mouse.y);
                             root.contextRequested(cell.stableId, cell.highlighted, point.x, point.y);
                         } else {
+                            // A plain click selects immediately. If Qt recognises
+                            // its second click as activation, the review can use
+                            // the batch that this same visible cell belonged to.
+                            clickedId = cell.stableId;
+                            selectionBeforeClick = (mouse.modifiers === Qt.NoModifier && cell.highlighted
+                                && root.activationSelection.length > 1) ? root.activationSelection : [];
                             root.rowSelected(cell.stableId, Boolean(mouse.modifiers & Qt.ControlModifier),
                                              Boolean(mouse.modifiers & Qt.ShiftModifier));
                         }
@@ -614,6 +635,10 @@ Control {
 
                     onDoubleClicked: function(mouse) {
                         if (mouse.button === Qt.LeftButton) {
+                            if (clickedId === cell.stableId && selectionBeforeClick.length > 1 && cell.column !== 0) {
+                                root.restoreActivationSelection(cell.stableId, selectionBeforeClick);
+                            }
+                            selectionBeforeClick = [];
                             root.cellActivated(cell.stableId, cell.display, cell.column);
                         }
                     }
@@ -629,10 +654,10 @@ Control {
                     implicitWidth: root.devicePixelLength(24)
                     implicitHeight: root.devicePixelLength(24)
                     anchors.centerIn: parent
-                    visible: root.inclusionColumn && cell.column === 0
+                    visible: cell.showInclusion
                     checked: cell.included
                     focusPolicy: Qt.NoFocus
-                    Accessible.name: "Include this file"
+                    Accessible.name: "Include " + cell.rowName
 
                     indicator: Rectangle {
                         implicitWidth: root.devicePixelLength(18)

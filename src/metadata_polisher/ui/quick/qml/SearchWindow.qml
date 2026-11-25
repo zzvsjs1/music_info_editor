@@ -84,7 +84,7 @@ ApplicationWindow {
                 }
 
                 Label {
-                    text: "Artists (separate with ;)"
+                    text: "Artists"
                 }
 
                 AppTextField {
@@ -92,8 +92,16 @@ ApplicationWindow {
                     objectName: "quickSearchArtists"
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
+                    Accessible.name: "Search artists"
 
                     onAccepted: window.acceptDraft()
+                }
+
+                Label {
+                    Layout.columnSpan: 2
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: 'Separate artists with semicolons. Use double quotes for names such as "A;B".'
                 }
 
                 Label {
@@ -124,6 +132,13 @@ ApplicationWindow {
                         value = valueFromText(contentItem.text)
                         window.acceptDraft()
                     }
+                }
+
+                Label {
+                    Layout.columnSpan: 2
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "Changing search terms clears the selected release, track mapping and approvals based on them."
                 }
             }
         }

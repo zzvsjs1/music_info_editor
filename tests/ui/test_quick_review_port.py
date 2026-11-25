@@ -21,7 +21,13 @@ from metadata_polisher.session.state import OperationKind
 from tests.ui.test_quick_backend import backend as backend_fixture
 from tests.ui.test_quick_parity import parity_scene as scene_fixture
 from tests.ui.test_quick_window import click_item
-from tests.unit.session.test_review_editing import field_review, make_selected_session, proposal
+from tests.unit.session.test_review_editing import (
+    field_review,
+    make_local_session,
+    make_selected_session,
+    make_source,
+    proposal,
+)
 
 backend = pytest.fixture(backend_fixture.__wrapped__)
 scene = pytest.fixture(scene_fixture.__wrapped__)
@@ -239,7 +245,7 @@ def test_manual_text_editor_is_compact_with_standard_cancel_semantics(scene, qtb
 
 def test_position_editor_uses_independent_number_and_total_controls(scene, qtbot):
     _window, interface = scene
-    interface.set_state(make_selected_session((), metadata=MetadataSnapshot(track=Position(2, 12))))
+    interface.set_state(make_local_session(make_source(metadata=MetadataSnapshot(track=Position(2, 12)))))
     editor, interface = _manual_window(scene, qtbot, "track")
     number = editor.findChild(QQuickItem, "manualEditNumber")
     total = editor.findChild(QQuickItem, "manualEditTotal")
@@ -261,7 +267,7 @@ def test_position_editor_uses_independent_number_and_total_controls(scene, qtbot
 @pytest.mark.parametrize("accept_with_key", [True, False])
 def test_position_editor_accepts_the_number_still_being_typed(scene, qtbot, accept_with_key):
     _window, interface = scene
-    interface.set_state(make_selected_session((), metadata=MetadataSnapshot(track=Position(2, 12))))
+    interface.set_state(make_local_session(make_source(metadata=MetadataSnapshot(track=Position(2, 12)))))
     editor, interface = _manual_window(scene, qtbot, "track")
     number = editor.findChild(QQuickItem, "manualEditNumber")
     text_input = number.property("contentItem")
@@ -361,7 +367,7 @@ def test_long_progress_filename_keeps_cancellation_visible(scene, qtbot):
 
 def test_position_editor_accepts_locale_grouped_input(scene, qtbot):
     _window, interface = scene
-    interface.set_state(make_selected_session((), metadata=MetadataSnapshot(track=Position(2, 1200))))
+    interface.set_state(make_local_session(make_source(metadata=MetadataSnapshot(track=Position(2, 1200)))))
     editor, interface = _manual_window(scene, qtbot, "track")
     number = editor.findChild(QQuickItem, "manualEditNumber")
     text_input = number.property("contentItem")

@@ -179,14 +179,13 @@ ApplicationWindow {
         }
     }
 
-    function openSelectedReview() {
+    function openReview(requireSelection = false) {
         if (backend.selectedFileIds.length) {
             backend.setReviewScope("selected");
-            openReview();
+        } else if (requireSelection) {
+            return;
         }
-    }
 
-    function openReview() {
         backend.openReview();
         if (reviewWindow.visibility === Window.Minimized) {
             reviewWindow.showNormal();
@@ -240,7 +239,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+E"
-        enabled: window.active && window.interactionEnabled
+        enabled: window.active && window.interactionEnabled && backend.libraryLoaded
         onActivated: window.openReview()
     }
 
@@ -288,6 +287,7 @@ ApplicationWindow {
             ActionButton {
                 objectName: "browseButton"
                 text: "Browse"
+                highlighted: !backend.libraryLoaded && !folderPath.text.trim().length
                 enabled: window.interactionEnabled
                 onClicked: folderDialog.open()
             }
@@ -295,6 +295,7 @@ ApplicationWindow {
             ActionButton {
                 objectName: "scanButton"
                 text: window.loadedRoot.length && folderPath.text.trim() === window.loadedRoot ? "Rescan" : "Scan"
+                highlighted: !backend.libraryLoaded && folderPath.text.trim().length > 0
                 enabled: window.interactionEnabled && folderPath.text.trim().length > 0
                 onClicked: window.requestScan()
             }
@@ -335,7 +336,7 @@ ApplicationWindow {
 
             ActionButton {
                 objectName: "groupToolsButton"
-                text: window.compactHeight ? "More actions" : "Group tools"
+                text: window.compactHeight ? "Library actions" : "Group tools"
                 onClicked: groupMenu.popup()
             }
 
@@ -424,7 +425,9 @@ ApplicationWindow {
                     gridLines: false
                     headerBold: false
                     headerAlignment: Qt.AlignLeft
-                    emptyText: ""
+                    tableName: "Albums"
+                    currentRowName: backend.currentAlbumTitle
+                    emptyText: backend.libraryLoaded ? "No albums found." : "Choose a folder and scan it to see albums."
                     onRowSelected: function(id, toggle, extend) { backend.selectGroupExtended(id, toggle, extend); }
                     onCellActivated: function(id) { window.focusAlbumTracks(id); }
                     onActivateRequested: window.focusAlbumTracks(backend.groupId)
@@ -432,10 +435,7 @@ ApplicationWindow {
                     onSelectAllRequested: backend.selectAllGroups()
                     onClearSelectionRequested: backend.clearGroupSelection()
                     onContextRequested: function(id, highlighted, x, y) {
-                        if (!highlighted) {
-                            backend.selectGroupExtended(id, false, false);
-                        }
-
+                        backend.focusContextGroup(id);
                         albumMenu.popup(groupTable, x, y);
                     }
                 }
@@ -483,24 +483,17 @@ ApplicationWindow {
                     ActionButton {
                         objectName: "openReviewButton"
                         text: "Metadata review…"
-                        enabled: window.interactionEnabled
+                        enabled: window.interactionEnabled && backend.libraryLoaded
                         onClicked: window.openReview()
                     }
 
                     ActionButton {
                         objectName: "compactFileActionsButton"
-                        text: "More…"
+                        text: "File actions"
                         visible: window.compactHeight
                         enabled: window.interactionEnabled
                         onClicked: compactFileMenu.popup()
                     }
-                }
-
-                Label {
-                    Layout.fillWidth: true
-                    visible: backend.groupId.length === 0
-                    text: backend.groups.length ? "Choose an album to see its tracks." : "Choose a folder to scan your music library."
-                    wrapMode: Text.WordWrap
                 }
 
                 DataTable {
@@ -527,10 +520,16 @@ ApplicationWindow {
                     }
                     onRestoreDefaultSortRequested: backend.files.restoreDefaultSort()
                     currentRow: backend.currentFileRow
+                    tableName: "Files"
+                    currentRowName: backend.currentFileName
+                    activationSelection: backend.selectedFileIds
+                    onRestoreActivationSelection: function(id, ids) { backend.restoreActivatedFiles(id, ids); }
                     inclusionColumn: backend.canIncludeFiles
+                    canToggleInclusion: backend.groupId.length > 0
                     columnWidths: scaledWidths(metrics.fileColumns)
                     hiddenColumns: metrics.hiddenFileColumns
-                    emptyText: ""
+                    emptyText: backend.libraryLoaded && backend.albumModel.rowCount() > 0
+                        ? "Select an album to see its files." : ""
                     onRowSelected: function(id, toggle, extend) { backend.selectFileExtended(id, toggle, extend); }
                     onCellActivated: function(id, value, column) {
                         if (column === 0) {
@@ -547,7 +546,7 @@ ApplicationWindow {
                         // A stale identity can be rejected by the backend. In that
                         // case, do not fall back to opening the previous file.
                         if (backend.selectedFileIds.indexOf(id) >= 0) {
-                            window.openSelectedReview();
+                            window.openReview(true);
                         }
                     }
                     onContextRequested: function(id, highlighted, x, y) {
@@ -564,7 +563,7 @@ ApplicationWindow {
                     onToggleInclusionRequested: backend.toggleSelectedIncluded()
                     onSelectAllRequested: backend.selectAllFiles()
                     onClearSelectionRequested: backend.clearSelection()
-                    onActivateRequested: window.openSelectedReview()
+                    onActivateRequested: window.openReview(true)
                 }
 
                 Flow {
@@ -578,20 +577,17 @@ ApplicationWindow {
                     Label {
                         id: selectionScopeLabel
                         objectName: "selectionScopeLabel"
-                        // At a comfortable window height, reserve the first
-                        // row for the full count when the actions need more
-                        // width. The supported short window keeps one footer
-                        // row so the table still has a complete visible row;
-                        // its tooltip and accessible name retain the count.
+                        // Short command labels leave room for both counts.
+                        // Wrap the commands if unusually long counts still need it.
                         readonly property bool actionsFit: implicitWidth + includeSelectedButton.implicitWidth
                             + excludeSelectedButton.implicitWidth + 2 * inclusionActions.spacing <= inclusionActions.width
-                        width: actionsFit || window.compactHeight
+                        width: actionsFit
                             ? Math.max(0, inclusionActions.width - includeSelectedButton.implicitWidth
                                 - excludeSelectedButton.implicitWidth - 2 * inclusionActions.spacing)
                             : inclusionActions.width
                         height: Math.max(includeSelectedButton.implicitHeight, excludeSelectedButton.implicitHeight)
                         verticalAlignment: Text.AlignVCenter
-                        text: backend.selectedFileIds.length + " highlighted · " + backend.includedFileIds.length + " included"
+                        text: "Highlighted " + backend.selectedFileIds.length + " · Included " + backend.includedFileIds.length
                         elide: Text.ElideRight
                         Accessible.name: text
                         ToolTip.visible: scopeHover.hovered
@@ -602,7 +598,8 @@ ApplicationWindow {
                     ActionButton {
                         id: includeSelectedButton
                         objectName: "includeSelectedButton"
-                        text: "Add selected files"
+                        text: window.compactHeight ? "Include" : "Add selected files"
+                        Accessible.name: "Add selected files to the batch"
                         enabled: window.interactionEnabled && backend.canIncludeFiles && backend.selectedFileIds.length > 0
                         onClicked: backend.includeSelection(true)
                     }
@@ -610,7 +607,8 @@ ApplicationWindow {
                     ActionButton {
                         id: excludeSelectedButton
                         objectName: "excludeSelectedButton"
-                        text: "Remove from batch"
+                        text: window.compactHeight ? "Remove" : "Remove from batch"
+                        Accessible.name: "Remove selected files from the batch"
                         enabled: window.interactionEnabled && backend.selectedFileIds.length > 0
                         onClicked: backend.includeSelection(false)
                     }
@@ -671,7 +669,7 @@ ApplicationWindow {
 
         Label {
             Layout.fillWidth: true
-            visible: !window.compactHeight
+            visible: backend.libraryLoaded && !window.compactHeight
             text: "Review & Apply lets you check the changes before writing."
             wrapMode: Text.WordWrap
         }
@@ -687,7 +685,7 @@ ApplicationWindow {
             implicitHeight: window.compactHeight
                 ? Math.max(32, Math.ceil(statusMetrics.height) + statusText.topPadding + statusText.bottomPadding + 2)
                 : 60
-            visible: backend.status.length > 0
+            visible: backend.libraryLoaded || backend.status.length > 0
             clip: true
             contentWidth: availableWidth
             FontMetrics {
@@ -698,7 +696,7 @@ ApplicationWindow {
             TextArea {
                 id: statusText
                 objectName: "statusText"
-                text: backend.status
+                text: backend.status || backend.scanSummary
                 readOnly: true
                 selectByMouse: true
                 wrapMode: TextEdit.WrapAnywhere
@@ -712,7 +710,7 @@ ApplicationWindow {
             Label {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                text: backend.applyUi.guidance
+                text: backend.libraryLoaded ? backend.applyUi.guidance : ""
                 wrapMode: window.compactHeight ? Text.NoWrap : Text.WordWrap
                 elide: window.compactHeight ? Text.ElideRight : Text.ElideNone
                 Accessible.name: text
@@ -863,7 +861,7 @@ ApplicationWindow {
         onAboutToShow: snapshotRevision = backend.revision
         enabled: snapshotRevision === backend.revision && window.interactionEnabled
         MenuItem {
-            text: backend.selectedFileIds.length + " selected files"
+            text: backend.selectedFileIds.length === 1 ? "1 file selected" : backend.selectedFileIds.length + " files selected"
             enabled: false
         }
 
@@ -871,8 +869,8 @@ ApplicationWindow {
         }
 
         MenuItem {
-            text: "Metadata review…\tCtrl+E"
-            onTriggered: window.openSelectedReview()
+            text: "Metadata review… (Ctrl+E)"
+            onTriggered: window.openReview(true)
         }
 
         MenuItem {
@@ -900,7 +898,7 @@ ApplicationWindow {
         onAboutToShow: snapshotRevision = backend.revision
         enabled: snapshotRevision === backend.revision && window.interactionEnabled
         MenuItem {
-            text: backend.selectedGroupIds.length + " selected albums"
+            text: backend.selectedGroupIds.length === 1 ? "1 album selected" : backend.selectedGroupIds.length + " albums selected"
             enabled: false
         }
 
@@ -908,9 +906,21 @@ ApplicationWindow {
         }
 
         MenuItem {
-            text: findSelectedAction.text + "\tCtrl+L"
+            text: "Find metadata (Ctrl+L)"
             enabled: findSelectedAction.enabled
             onTriggered: findSelectedAction.trigger()
+        }
+
+        MenuItem {
+            text: mergeAction.text
+            enabled: mergeAction.enabled
+            onTriggered: mergeAction.trigger()
+        }
+
+        MenuSeparator { }
+        MenuItem {
+            text: backend.currentAlbumTitle
+            enabled: false
         }
 
         MenuItem {
@@ -935,12 +945,6 @@ ApplicationWindow {
             text: splitAction.text
             enabled: splitAction.enabled
             onTriggered: splitAction.trigger()
-        }
-
-        MenuItem {
-            text: mergeAction.text
-            enabled: mergeAction.enabled
-            onTriggered: mergeAction.trigger()
         }
 
         MenuItem {
@@ -1191,7 +1195,10 @@ ApplicationWindow {
         onOpened: discNumber.value = backend.libraryUi.discValue
         contentItem: ColumnLayout {
             Label {
-                text: "Disc number for this group:"
+                text: "Disc number for " + backend.currentAlbumTitle
+                textFormat: Text.PlainText
+                Layout.fillWidth: true
+                wrapMode: Text.WrapAnywhere
             }
 
             Label {

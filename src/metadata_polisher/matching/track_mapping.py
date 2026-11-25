@@ -88,39 +88,11 @@ class _TrackNumber:
 
 
 @dataclass(frozen=True)
-class _ContentDimension:
+class _MatchDimension:
     evidence: MatchEvidence
     similarity: float | None
     supports_identity: bool = False
     strong_contradiction: bool = False
-
-
-@dataclass(frozen=True)
-class _NumberDimension:
-    evidence: MatchEvidence
-    similarity: float | None
-    source: _NumberSource | None
-    agrees: bool | None
-    strong_contradiction: bool
-
-
-@dataclass(frozen=True)
-class _WeightedSimilarity:
-    weight: float
-    similarity: float
-
-
-@dataclass(frozen=True)
-class _SharedComparison:
-    weight: float
-    first_value: float | None
-    second_value: float | None
-
-
-@dataclass(frozen=True)
-class _WeightedDifference:
-    weight: float
-    difference: float
 
 
 @dataclass(frozen=True)
@@ -253,25 +225,18 @@ class TrackMappingResult:
         return tuple(item.code for item in self.evidence)
 
 
-# Keep the evidence-only score separate from the score including position.
-# Position helps choose an ordered path, but must not hide ambiguous titles.
 @dataclass(frozen=True)
 class _PairAssessment:
     score: float
-    substantive_score: float
-    substantive_dimension_count: int
     has_substantive_evidence: bool
     strong_contradiction: bool
-    support_dimension_count: int
-    number_source: _NumberSource | None
-    number_agrees: bool | None
+    supports_identity: bool
     evidence: tuple[MatchEvidence, ...]
-    # Retain availability and agreement separately. Aggregate scores alone
-    # cannot compare alternatives fairly when their denominators differ.
-    # Defaults preserve the private constructor used by independent oracles.
-    title_similarity: float | None = None
-    duration_similarity: float | None = None
-    number_similarity: float | None = None
+    # Compare alternatives only on evidence available for both. Missing
+    # observations may change a pair's overall score without resolving identity.
+    title_similarity: float | None
+    duration_similarity: float | None
+    number_similarity: float | None
 
 
 class _AssessmentRow(Protocol):
@@ -366,13 +331,13 @@ def _title_dimension(
     local: LocalMediaFile,
     provider: ProviderTrack,
     policy: MatchingPolicy,
-) -> _ContentDimension:
+) -> _MatchDimension:
     local_title = effective_local_title(local)
     weight = policy.track_mapping.title_weight
     provider_titles = _normalised_provider_titles(provider)
 
     if local_title is None or not provider_titles:
-        return _ContentDimension(
+        return _MatchDimension(
             evidence=_evidence(
                 MatchReasonCode.TRACK_TITLE_UNAVAILABLE,
                 0.0,
@@ -389,7 +354,7 @@ def _title_dimension(
     exact = similarity == 1.0
     code = MatchReasonCode.TRACK_TITLE_EXACT if exact else MatchReasonCode.TRACK_TITLE_SIMILARITY
 
-    return _ContentDimension(
+    return _MatchDimension(
         evidence=_evidence(
             code,
             weight * similarity,
@@ -420,13 +385,13 @@ def _duration_dimension(
     local: LocalMediaFile,
     provider: ProviderTrack,
     policy: MatchingPolicy,
-) -> _ContentDimension:
+) -> _MatchDimension:
     local_duration = local.read_result.stream_info.duration_seconds
     provider_duration = provider.duration_seconds
     weight = policy.track_mapping.duration_weight
 
     if local_duration is None or provider_duration is None:
-        return _ContentDimension(
+        return _MatchDimension(
             evidence=_evidence(
                 MatchReasonCode.TRACK_DURATION_UNAVAILABLE,
                 0.0,
@@ -446,7 +411,7 @@ def _duration_dimension(
     else:
         code = MatchReasonCode.TRACK_DURATION_SIMILARITY
 
-    return _ContentDimension(
+    return _MatchDimension(
         evidence=_evidence(
             code,
             weight * similarity,
@@ -467,22 +432,19 @@ def _number_dimension(
     local: LocalMediaFile,
     provider: ProviderTrack,
     policy: MatchingPolicy,
-) -> _NumberDimension:
+) -> _MatchDimension:
     local_number = _local_number(local)
     provider_number = _provider_number(provider)
     weight = policy.track_mapping.track_number_weight
 
     if local_number.number is None or provider_number is None:
-        return _NumberDimension(
+        return _MatchDimension(
             evidence=_evidence(
                 MatchReasonCode.TRACK_NUMBER_UNAVAILABLE,
                 0.0,
                 "A usable local or provider track number is unavailable.",
             ),
             similarity=None,
-            source=local_number.source,
-            agrees=None,
-            strong_contradiction=False,
         )
 
     # A filename agreement is discounted because filenames are only hints.
@@ -500,7 +462,7 @@ def _number_dimension(
         code = MatchReasonCode.TRACK_NUMBER_CONFLICT
         similarity = 0.0
 
-    return _NumberDimension(
+    return _MatchDimension(
         evidence=_evidence(
             code,
             weight * similarity,
@@ -509,8 +471,6 @@ def _number_dimension(
             f"was compared with provider number {provider_number}.",
         ),
         similarity=similarity,
-        source=local_number.source,
-        agrees=agrees,
         strong_contradiction=not agrees and local_number.source is _NumberSource.TAG,
     )
 
@@ -559,47 +519,20 @@ def _assess_pair(
     # None means there is no comparison, not a disagreement. Exclude absent
     # dimensions from both the earned points and the possible points. A known
     # conflict has similarity 0 and still contributes its full possible weight.
-    available: list[_WeightedSimilarity] = []
-
-    if title.similarity is not None:
-        available.append(_WeightedSimilarity(weight=mapping_policy.title_weight, similarity=title.similarity))
-
-    if duration.similarity is not None:
-        available.append(_WeightedSimilarity(weight=mapping_policy.duration_weight, similarity=duration.similarity))
-
-    if number.similarity is not None:
-        available.append(_WeightedSimilarity(weight=mapping_policy.track_number_weight, similarity=number.similarity))
-
-    # Weighted average = 100 * earned points / available points. For example,
-    # title similarity 0.8 at weight 55 and exact duration at weight 20 give
-    # 100 * (44 + 20) / (55 + 20), about 85.33, before adding sequence position.
-    substantive_weight = sum(item.weight for item in available)
-    substantive_contribution = sum(item.weight * item.similarity for item in available)
-    substantive_score = (
-        100.0 * substantive_contribution / substantive_weight
-        if substantive_weight > 0.0
-        else 0.0
+    dimensions = (
+        (mapping_policy.title_weight, title),
+        (mapping_policy.duration_weight, duration),
+        (mapping_policy.track_number_weight, number),
     )
-
-    # Position contributes only a small additional weight. The separate
-    # has_substantive_evidence flag prevents this always-available dimension
-    # from matching two tracks when nothing else can actually be compared.
-    total_weight = substantive_weight + mapping_policy.sequence_position_weight
-    total_contribution = (
-        substantive_contribution
-        + mapping_policy.sequence_position_weight * position_similarity
-    )
-    score = 100.0 * total_contribution / total_weight
+    available_weight = sum(weight for weight, dimension in dimensions if dimension.similarity is not None)
+    total_weight = available_weight + mapping_policy.sequence_position_weight
+    earned = sum(dimension.evidence.contribution for _, dimension in dimensions) + position_evidence.contribution
 
     return _PairAssessment(
-        score=round(score, SCORE_DECIMAL_PLACES),
-        substantive_score=round(substantive_score, SCORE_DECIMAL_PLACES),
-        substantive_dimension_count=len(available),
-        has_substantive_evidence=bool(available),
+        score=round(100.0 * earned / total_weight, SCORE_DECIMAL_PLACES),
+        has_substantive_evidence=available_weight > 0,
         strong_contradiction=duration.strong_contradiction or number.strong_contradiction,
-        support_dimension_count=int(title.supports_identity) + int(duration.supports_identity),
-        number_source=number.source,
-        number_agrees=number.agrees,
+        supports_identity=title.supports_identity or duration.supports_identity,
         evidence=(title.evidence, duration.evidence, number.evidence, position_evidence),
         title_similarity=title.similarity,
         duration_similarity=duration.similarity,
@@ -627,47 +560,138 @@ def _build_assessment_matrix(
     )
 
 
-type _TrackContent = tuple[str, float]
+def _reachable_tracks(starts: set[int], neighbours: dict[int, set[int]]) -> set[int]:
+    reached = set(starts)
+    pending = list(starts)
+    while pending:
+        for other in neighbours.get(pending.pop(), ()):
+            if other not in reached:
+                reached.add(other)
+                pending.append(other)
+
+    return reached
+
+
+def _disputed_destinations(
+    fits: dict[int, dict[int, float | None]], numbered: dict[int, int], *, compare_times: bool,
+) -> set[int]:
+    # A row currently at i may move to j if its exact title fits there and
+    # the measured time is no worse. Title-only comparisons include missing
+    # times; differences between known times can also distinguish a repeat.
+    choices: dict[int, set[int]] = {}
+    better: dict[int, set[int]] = {}
+    for source, own in numbered.items():
+        options = fits.get(source, {})
+        if compare_times:
+            difference = options.get(own, math.inf)
+            # Unknown timing can complete an exchange supported by another
+            # track, but cannot itself provide the required improvement.
+            choices[own] = {j for j, delta in options.items()
+                            if delta is None or difference is None or delta <= difference}
+            improved = {j for j, delta in options.items() if delta is not None and difference is not None
+                        and delta < difference}
+        else:
+            choices[own] = set(options)
+            improved = choices[own] if own not in options else set()
+
+        if improved:
+            better[own] = improved
+
+    if not better:
+        return set()
+
+    predecessors: dict[int, set[int]] = {}
+    for i, targets in choices.items():
+        for j in targets:
+            predecessors.setdefault(j, set()).add(i)
+
+    # A strict improvement can start a reassignment that returns to its own
+    # number (a cycle), or reaches an unused destination in a partial album.
+    # Keep only the tracks lying on such paths. A one-way alias leading to
+    # another occupied number cannot displace a correctly identified track.
+    occupied = set(numbered.values())
+    disputed: set[int] = set()
+    for own, alternatives in better.items():
+        if own in disputed:
+            continue
+
+        reachable = _reachable_tracks(alternatives, choices)
+        endpoints = reachable - occupied
+        if own in reachable:
+            endpoints.add(own)
+        if endpoints:
+            disputed.add(own)
+            disputed.update(reachable & _reachable_tracks(endpoints, predecessors))
+
+    # A numbered leaf can only exchange with its sole neighbour. If neither
+    # direction improves their fit, visiting the leaf and returning would
+    # spend the same track twice. Peel such branches off the dispute.
+    neighbours = {
+        i: ((choices.get(i, set()) | predecessors.get(i, set())) & disputed) - {i} for i in disputed
+    }
+    leaves = [i for i in occupied & disputed if len(neighbours[i]) == 1]
+    while leaves:
+        i = leaves.pop()
+        if not neighbours[i]:
+            continue
+        j, = neighbours[i]
+        if j not in better.get(i, set()) and i not in better.get(j, set()):
+            disputed.remove(i)
+            neighbours[j].remove(i)
+            if j in occupied and len(neighbours[j]) == 1:
+                leaves.append(j)
+
+    return disputed
 
 
 def _swapped_numbered_tracks(
     numbered_pairs: Sequence[_PairIndex],
     local_files: tuple[LocalMediaFile, ...],
     provider_tracks: tuple[ProviderTrack, ...],
-) -> frozenset[int]:
-    # A reverse entry means two files each match the other number's title
-    # and duration. Compare actual seconds, including differences small
-    # enough to earn full credit in the ordinary duration score.
-    by_content: dict[tuple[_TrackContent, _TrackContent], list[int]] = {}
-    mismatches: dict[tuple[_TrackContent, _TrackContent], list[int]] = {}
-    for pair in numbered_pairs:
-        local = local_files[pair.local_index]
-        provider = provider_tracks[pair.provider_index]
-        title = effective_local_title(local)
-        duration = local.read_result.stream_info.duration_seconds
-        if title is None or duration is None or provider.duration_seconds is None:
-            continue
+    close_seconds: float,
+) -> tuple[set[int], set[int]]:
+    local_titles = [normalise_for_matching(effective_local_title(file) or "") for file in local_files]
+    local_times = [file.read_result.stream_info.duration_seconds for file in local_files]
+    provider_titles = [_normalised_provider_titles(track) for track in provider_tracks]
+    provider_times = [track.duration_seconds for track in provider_tracks]
+    numbered = {pair.local_index: pair.provider_index for pair in numbered_pairs}
 
-        local_content = (normalise_for_matching(title), duration)
-        provider_contents = {(variant, provider.duration_seconds) for variant in _normalised_provider_titles(provider)}
-        matches_own_number = local_content in provider_contents
+    # No numbered identity can improve upon its own exact title and time.
+    # An unknown time supplies no evidence for changing an otherwise exact title.
+    if all(local_titles[i] in provider_titles[j] and (
+        local_times[i] is None or provider_times[j] is None or local_times[i] == provider_times[j]
+    ) for i, j in numbered.items()):
+        return set(), set()
 
-        for provider_content in provider_contents - {local_content}:
-            comparison = (local_content, provider_content)
-            by_content.setdefault(comparison, []).append(pair.local_index)
-            if not matches_own_number:
-                mismatches.setdefault(comparison, []).append(pair.local_index)
+    by_title: dict[str, set[int]] = {}
+    for j, variants in enumerate(provider_titles):
+        for title in variants:
+            by_title.setdefault(title, set()).add(j)
 
-    # One file may have an exact alias at both numbers. Include it if a
-    # swap explains its partner; keep pairs that already explain both files.
-    swapped: set[int] = set()
-    for (local_content, provider_content), indexes in mismatches.items():
-        partners = by_content.get((provider_content, local_content))
-        if partners:
-            swapped.update(indexes)
-            swapped.update(partners)
+    local_fits: dict[int, dict[int, float | None]] = {}
+    provider_fits: dict[int, dict[int, float | None]] = {}
+    for i, (title, seconds) in enumerate(zip(local_titles, local_times, strict=True)):
+        for j in by_title.get(title, ()):
+            provider_time = provider_times[j]
+            difference = abs(seconds - provider_time) if seconds is not None and provider_time is not None else None
+            if difference is None or difference <= close_seconds:
+                local_fits.setdefault(i, {})[j] = difference
+                provider_fits.setdefault(j, {})[i] = difference
 
-    return frozenset(swapped)
+    reverse = {j: i for i, j in numbered.items()}
+    local: set[int] = set()
+    provider: set[int] = set()
+    for compare_times in (False, True):
+        provider.update(_disputed_destinations(local_fits, numbered, compare_times=compare_times))
+        local.update(_disputed_destinations(provider_fits, reverse, compare_times=compare_times))
+
+    # Preserve both endpoints of every challenged number for manual review.
+    for i, j in numbered.items():
+        if i in local or j in provider:
+            local.add(i)
+            provider.add(j)
+
+    return local, provider
 
 
 def _numbered_anchors(
@@ -700,18 +724,18 @@ def _numbered_anchors(
 
     # Inspect both sides of a swap before applying the HIGH threshold: even
     # a lower-scoring numbered pair can contradict its would-be anchor.
-    swapped = _swapped_numbered_tracks(numbered_pairs, local_files, provider_tracks)
+    swapped_local, swapped_provider = _swapped_numbered_tracks(
+        numbered_pairs, local_files, provider_tracks, policy.track_mapping.close_duration_seconds,
+    )
     candidates = tuple(
         pair for pair in numbered_pairs
-        if pair.local_index not in swapped
+        if pair.local_index not in swapped_local
         and _has_high_content_confidence(assessments[pair.local_index][pair.provider_index], policy)
     )
     return _NumberedAnchors(
         pairs=_select_anchor_chain(candidates),
-        swapped_local_indexes=swapped,
-        swapped_provider_indexes=frozenset(
-            pair.provider_index for pair in numbered_pairs if pair.local_index in swapped
-        ),
+        swapped_local_indexes=frozenset(swapped_local),
+        swapped_provider_indexes=frozenset(swapped_provider),
     )
 
 
@@ -760,10 +784,8 @@ def _is_eligible_pair(assessment: _PairAssessment, policy: MatchingPolicy) -> bo
 
 def _has_high_content_confidence(assessment: _PairAssessment, policy: MatchingPolicy) -> bool:
     """Check the shared content gate; ambiguity is resolved separately."""
-    score_is_high = assessment.score >= policy.track_mapping.high_pair_score
-    content_supports_identity = assessment.support_dimension_count > 0
-
-    return score_is_high and content_supports_identity and not assessment.strong_contradiction
+    return (assessment.score >= policy.track_mapping.high_pair_score
+            and assessment.supports_identity and not assessment.strong_contradiction)
 
 
 def _clearly_preferred(
@@ -779,33 +801,19 @@ def _clearly_preferred(
         return not first.strong_contradiction
 
     mapping_policy = policy.track_mapping
-    comparisons = (
-        _SharedComparison(mapping_policy.title_weight, first.title_similarity, second.title_similarity),
-        _SharedComparison(mapping_policy.duration_weight, first.duration_similarity, second.duration_similarity),
-        _SharedComparison(mapping_policy.track_number_weight, first.number_similarity, second.number_similarity),
-    )
-    shared: list[_WeightedDifference] = []
+    shared_weight = 0.0
+    weighted_difference = 0.0
+    for weight, left, right in (
+        (mapping_policy.title_weight, first.title_similarity, second.title_similarity),
+        (mapping_policy.duration_weight, first.duration_similarity, second.duration_similarity),
+        (mapping_policy.track_number_weight, first.number_similarity, second.number_similarity),
+    ):
+        if left is not None and right is not None:
+            shared_weight += weight
+            weighted_difference += weight * (left - right)
 
-    for comparison in comparisons:
-        if comparison.first_value is not None and comparison.second_value is not None:
-            shared.append(_WeightedDifference(
-                weight=comparison.weight,
-                difference=comparison.first_value - comparison.second_value,
-            ))
-
-    if not shared:
-        # Disjoint evidence cannot establish which identity is better. The
-        # solver may choose a reproducible path, but that is not corroboration.
-        return False
-
-    # Compare the same evidence denominator on both sides. Two equal titles
-    # remain equal when one provider omits duration, even if that omission
-    # raises its ordinary weighted score. Real shared duration differences
-    # still separate repeated titles. Position never participates here.
-    shared_weight = sum(item.weight for item in shared)
-    advantage = 100.0 * sum(item.weight * item.difference for item in shared) / shared_weight
-
-    return advantage > mapping_policy.ambiguity_margin
+    # Position and one-sided observations cannot distinguish competing tracks.
+    return shared_weight > 0 and 100.0 * weighted_difference / shared_weight > mapping_policy.ambiguity_margin
 
 
 def _preferred_pair(
@@ -1108,8 +1116,8 @@ def _mapping_evidence(
 ) -> tuple[MatchEvidence, ...]:
     if order_conflict:
         detail = (
-            "The track numbers and content disagree: each file's title and duration exactly match the other's "
-            "numbered track. Check these assignments in Map tracks."
+            "The available titles and durations support a different numbered assignment. "
+            "Check the assignments together in Map tracks."
             if numbered_swap else
             "Supported track identities cross in sequence order. Check this assignment in Map tracks."
         )
@@ -1117,7 +1125,7 @@ def _mapping_evidence(
             MatchReasonCode.TRACK_MAPPING_AMBIGUOUS, 0.0, detail,
         ))
 
-    if assessment.support_dimension_count > 0:
+    if assessment.supports_identity:
         return assessment.evidence
 
     # Keep the numerical suggestion visible while explaining why even score

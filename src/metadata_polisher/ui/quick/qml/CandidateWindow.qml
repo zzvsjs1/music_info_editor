@@ -90,12 +90,12 @@ ApplicationWindow {
             scaleColumnWidths: true
             sortable: true
             externalSorting: true
-            showDetails: false
+            details: currentRow ? currentRow.releaseDetails : ""
             hiddenColumns: [1, 5]
             columns: [
                 { key: "engine", label: "Engine", width: 100 },
                 { key: "source", label: "Source", width: 100 },
-                { key: "album", label: "Album title", width: 340 },
+                { key: "album", label: "Album / artist", width: 340 },
                 { key: "date", label: "Date", width: 85 },
                 { key: "disc", label: "Disc / tracks", width: 160 },
                 { key: "languages", label: "Languages", width: 100 },

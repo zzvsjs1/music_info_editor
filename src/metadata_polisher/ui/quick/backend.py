@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, cast
 from PySide6.QtCore import Property, QObject, Qt, QUrl, Signal, Slot
 
 from metadata_polisher.application.apply_summary import ApplySummary, build_apply_summary
-from metadata_polisher.application.changes import ChangeIssueCode, ChangeIssueSeverity, RenameDecision
+from metadata_polisher.application.changes import ChangeIssueCode, ChangeIssueSeverity, FileChangeSet
 from metadata_polisher.application.scanning import ScanLibraryResult, ScanLibraryService
 from metadata_polisher.domain.metadata import FieldReadState, MetadataField, Position
 from metadata_polisher.domain.review import FieldDecisionKind, FieldReviewState, FieldValue
@@ -41,10 +41,11 @@ from metadata_polisher.session.review_editing import (
     aggregate_review_fields,
     apply_batch_review,
     apply_field_decision,
+    has_safe_additions,
     review_undo_targets,
     undo_last_review_action,
 )
-from metadata_polisher.session.review_previews import scoped_change_sets
+from metadata_polisher.session.review_previews import scoped_change_sets, scoped_filename_previews
 from metadata_polisher.session.state import (
     GroupSelection,
     GroupState,
@@ -147,6 +148,7 @@ class QuickBackend(QObject):
         self._fields: tuple[MetadataField, ...] = ()
         self._group_selection: tuple[str, ...] = ()
         self._scope = "selected"
+        self._filename_changes: tuple[FileChangeSet, ...] | None = None
         self._review_visible = False
         self._proposal = 0
         self._confirmation: tuple[SessionState, Callable[[], None]] | None = None
@@ -169,7 +171,7 @@ class QuickBackend(QObject):
         self._edit_value = ""
         self._edit_position = Position()
         self._edit_error = ""
-        self._status = "Choose a music folder, scan it, then select files to review."
+        self._status = ""
         self._progress = -1.0
         self._albums = GroupListModel(parent=self)
         self._album_proxy = QuickTableModel(self._albums, self, sortable=True)
@@ -371,8 +373,8 @@ class QuickBackend(QObject):
     def _summary(self) -> str:
         ready = sum(classify_group(group) is GroupPresentationStatus.COMPLETE for group in self.session_state.groups)
         return (
-            f"{ready} ready · {len(self.session_state.groups) - ready} review · "
-            f"{len(self.session_state.unsupported_files)} unsupported"
+            f"Albums: {ready} ready · {len(self.session_state.groups) - ready} to review · "
+            f"Unsupported files: {len(self.session_state.unsupported_files)}"
         )
 
     def _file_progress(self) -> str:
@@ -394,7 +396,7 @@ class QuickBackend(QObject):
         return remainder if first == self._scan_summary() else self._status
 
     def _review_scope_label(self) -> str:
-        ids = self._scope_ids()
+        ids = frozenset(self._scope_ids())
         count = len(ids)
         suggestions = sum(
             bool(review.proposals)
@@ -408,19 +410,21 @@ class QuickBackend(QObject):
             if suggestions else "No suggestions"
         )
 
-        return f"{count} {'file' if count == 1 else 'files'} · {detail}"
+        label = f"{count} {'file' if count == 1 else 'files'}"
+        _eligible, exclusions = self._scope_inclusion(ids)
+        return " · ".join((label, *exclusions, detail))
+
+    def _scope_filename_changes(self) -> tuple[FileChangeSet, ...]:
+        # The review header, validation panel and modeless preview share the
+        # same read-only projection. Refresh it lazily when their inputs change.
+        if self._filename_changes is None:
+            self._filename_changes = scoped_filename_previews(
+                self.session_state, frozenset(self._scope_ids()), self._included, self._rename,
+            )
+        return self._filename_changes
 
     def _filename_suggestion_count(self) -> int:
-        ids = self._scope_ids()
-
-        # A preview is a suggestion, not consent to rename. Count it without
-        # changing its independent KEEP_FILENAME / APPLY_RENAME decision.
-        return sum(
-            file.change_set is not None and file.change_set.rename_preview is not None
-            for group in self.session_state.groups
-            for file in group.reviewed_files
-            if file.file_id in ids
-        )
+        return sum(change.rename_preview is not None for change in self._scope_filename_changes())
 
     def _filename_summary(self) -> str:
         if self._filename_needs_attention():
@@ -444,7 +448,7 @@ class QuickBackend(QObject):
 
         # Failed rendering can remove the preview entirely. Keep its warning
         # discoverable rather than treating the absent preview as a clean file.
-        changes = scoped_change_sets(self.session_state, frozenset(self._scope_ids()), included_ids=self._included)
+        changes = self._scope_filename_changes()
         return any(
             issue.code in filename_codes
             for change in changes
@@ -585,26 +589,24 @@ class QuickBackend(QObject):
         ids = self._scope_ids()
         if len(ids) != 1:
             return f"{len(ids)} files — see Filename previews…" if ids else ""
+        if proposed:
+            changes = self._scope_filename_changes()
+            if changes and changes[0].rename_preview is not None:
+                return changes[0].rename_preview.new_path.name
+            return "No suggestion"
+
         source = next(
             file for group in self.session_state.groups for file in group.group.files if file.file_id == ids[0]
         )
-        reviewed = next(
-            (file for group in self.session_state.groups for file in group.reviewed_files if file.file_id == ids[0]),
-            None,
-        )
-        if proposed and reviewed and reviewed.change_set and reviewed.change_set.rename_preview:
-            return reviewed.change_set.rename_preview.new_path.name
-        if proposed:
-            return "No suggestion"
         return source.path.name
 
     def _rename_validation(self) -> str:
         ids = self._scope_ids()
-        changes = scoped_change_sets(self.session_state, frozenset(ids), included_ids=self._included)
+        changes = self._scope_filename_changes()
         if len(ids) > 1:
             # The denominator is the entire explicit scope, including files
             # which do not yet have a review or an included rename decision.
-            included = sum(change.rename_decision is RenameDecision.APPLY_RENAME for change in changes)
+            included = sum(change.rename_requested for change in changes)
             lines = [f"Renames included: {included} of {len(ids)} files."]
             issues = tuple(issue for change in changes for issue in change.validation.issues)
             if issues:
@@ -616,12 +618,10 @@ class QuickBackend(QObject):
             return "\n".join(lines)
 
         if not changes:
-            # Keeping an untouched file is a valid no-op in the domain layer,
-            # so it need not allocate a ReviewedFileState or change set.
-            return "Filename kept" if ids else ""
+            return "Rescan this file before reviewing its filename." if ids else ""
 
         change = changes[0]
-        decision = "Rename will apply" if change.rename_decision is RenameDecision.APPLY_RENAME else "Filename kept"
+        decision = "Rename will apply" if change.rename_requested else "Filename kept"
         lines = [decision]
         for issue in change.validation.issues:
             severity = "Blocked" if issue.severity is ChangeIssueSeverity.BLOCKING else "Warning"
@@ -631,31 +631,41 @@ class QuickBackend(QObject):
 
     def _can_review_filenames(self) -> bool:
         """Keeping a filename stays available when proposed renaming is disabled."""
-        ids = self._scope_ids()
-        return bool(
-            ids
-            and not self._closed
-            and not self._is_busy()
-            and self._edit is None
-            and any(
-                not group.requires_rescan
-                for group in self.session_state.groups
-                if any(file.file_id in ids for file in group.group.files)
-            )
-        )
+        return not self._closed and not self._is_busy() and self._edit is None and bool(self._scope_filename_changes())
 
     def _can_rename(self) -> bool:
-        return self._rename.enabled and self._can_review_filenames()
+        return self._rename.enabled and self._can_review_filenames() and self._filename_suggestion_count() > 0
+
+    def _scope_inclusion(self, ids: frozenset[str]) -> tuple[frozenset[str], tuple[str, ...]]:
+        """The selected-files action allows early inclusion. Wider scopes offer reviewed files."""
+        stale = frozenset(
+            source.file_id for group in self.session_state.groups if group.requires_rescan
+            for source in group.group.files if source.file_id in ids
+        )
+        eligible = ids - stale
+        reasons = []
+        if stale:
+            reasons.append(f"{len(stale)} {'file needs' if len(stale) == 1 else 'files need'} a rescan")
+
+        if self._scope != "selected" and eligible:
+            reviewed = eligible.intersection(reviewed_file_ids(self.session_state))
+            awaiting = len(eligible) - len(reviewed)
+            if awaiting:
+                reasons.append(f"{awaiting} {'file' if awaiting == 1 else 'files'} awaiting review")
+            eligible = reviewed
+
+        return eligible, tuple(reasons)
+
+    def _can_add_review_scope(self) -> bool:
+        additions, _exclusions = self._scope_inclusion(frozenset(self._scope_ids()) - self._included)
+        return bool(additions)
 
     # One notification publishes a consistent snapshot. QML has no setters for
     # semantic state; every mutation below checks eligibility before dispatch.
     files = Property(QObject, lambda self: self._file_proxy, constant=True)
     # The file view displays one album or the unsupported collection. All
     # rows in that collection share the source model's inclusion policy.
-    canIncludeFiles = Property(
-        bool, lambda self: bool(self._files.flags(self._files.index(0, 0)) & Qt.ItemFlag.ItemIsUserCheckable),
-        notify=changed,
-    )
+    canIncludeFiles = Property(bool, lambda self: self._files.can_add_files(), notify=changed)
     albumModel = Property(QObject, lambda self: self._album_proxy, constant=True)
     review = Property(QObject, lambda self: self._review_proxy, constant=True)
 
@@ -663,6 +673,9 @@ class QuickBackend(QObject):
     # Selecting another row never implicitly adds it to the eventual write batch.
     groups = Property(list, _groups, notify=changed)
     groupId = Property(str, _group_id, notify=changed)
+    currentAlbumTitle = Property(
+        str, lambda self: self._album_proxy.row_label(self._current_group_row()), notify=changed,
+    )
     selectedGroupIds = Property(list, lambda self: list(self._group_selection), notify=changed)
     currentGroupRow = Property(int, _current_group_row, notify=changed)
     selectedFileIds = Property(list, lambda self: list(self._selected), notify=changed)
@@ -673,6 +686,7 @@ class QuickBackend(QObject):
     selectedField = Property(str, lambda self: self._field.value, notify=changed)
     selectedFields = Property(list, lambda self: [field.value for field in self._fields], notify=changed)
     currentFileRow = Property(int, _current_file_row, notify=changed)
+    currentFileName = Property(str, lambda self: self._file_proxy.row_label(self._current_file_row()), notify=changed)
     fileProgress = Property(str, _file_progress, notify=changed)
     currentFieldRow = Property(
         int,
@@ -748,16 +762,12 @@ class QuickBackend(QObject):
     # to be removed. Safe metadata additions use scope eligibility as well.
     canRename = Property(bool, _can_rename, notify=changed)
     canKeepFilename = Property(bool, _can_review_filenames, notify=changed)
+    canAddReviewScope = Property(bool, _can_add_review_scope, notify=changed)
     canAcceptSafe = Property(
         bool,
         lambda self: (
-            self._can_review_filenames()
-            and any(
-                file.file_id in self._scope_ids()
-                for group in self.session_state.groups
-                if not group.requires_rescan
-                for file in group.reviewed_files
-            )
+            not self._closed and not self._is_busy() and self._edit is None
+            and has_safe_additions(self.session_state, frozenset(self._scope_ids()))
         ),
         notify=changed,
     )
@@ -856,6 +866,7 @@ class QuickBackend(QObject):
     def _refresh_review(self) -> None:
         # Single-file projection retains complete provider evidence; a wider
         # scope uses the shared aggregate model for mixed and unavailable values.
+        self._filename_changes = None
         ids = self._scope_ids()
         group = next(
             (
@@ -876,31 +887,20 @@ class QuickBackend(QObject):
             self._review.set_file(None, None)
 
         self._file_proxy.set_highlighted(frozenset(self._selected))
-        self._review_proxy.set_highlighted(frozenset(field.value for field in self._fields))
-        self._restore_proposal()
-        self.changed.emit()
+        self._publish_field_selection()
+
+    def _can_navigate(self) -> bool:
+        return not self._is_busy() and self._edit is None and self._confirmation is None
+
+    def _focus_group(self, key: str) -> None:
+        selection = UnsupportedSelection() if key == "@unsupported" else GroupSelection(key)
+        if self.session_state.selection != selection:
+            self.session_state = set_selection(self.session_state, selection)
+            self._selected = ()
 
     @Slot(str)
     def selectGroup(self, group_id: str) -> None:
-        if (
-            self._is_busy()
-            or self._edit is not None
-            or self._confirmation is not None
-            or (
-                group_id != "@unsupported"
-                and not any(group.group.group_id == group_id for group in self.session_state.groups)
-            )
-        ):
-            return
-
-        self._group_selection = (group_id,) if group_id != "@unsupported" else ()
-        self._group_anchor = group_id
-        if group_id != self._group_id():
-            self.session_state = set_selection(
-                self.session_state, UnsupportedSelection() if group_id == "@unsupported" else GroupSelection(group_id)
-            )
-            self._selected = ()
-        self._refresh()
+        self.selectGroupExtended(group_id, False, False)
 
     @staticmethod
     def _extended(
@@ -909,6 +909,8 @@ class QuickBackend(QObject):
         """Apply Ctrl/Shift selection without letting row indices escape the UI."""
         if key not in ids:
             return selected
+        if not toggle and not extend:
+            return (key,)
 
         chosen = set(selected) if toggle else set()
         if extend and selected:
@@ -925,19 +927,35 @@ class QuickBackend(QObject):
 
     @Slot(str, bool, bool)
     def selectGroupExtended(self, key: str, toggle: bool, extend: bool) -> None:
-        if self._is_busy() or self._edit is not None or self._confirmation is not None:
+        if not self._can_navigate():
             return
+
         if key == "@unsupported":
-            self.selectGroup(key)
+            self._group_selection = ()
+        elif not any(group.group.group_id == key for group in self.session_state.groups):
             return
-        ids = tuple(key for key in self._album_proxy.visible_ids() if key != "@unsupported")
-        anchor = self._group_anchor
-        chosen = self._extended(ids, self._group_selection, key, toggle, extend, anchor)
-        self.selectGroup(key)
-        if extend:
-            self._group_anchor = anchor
-        self._group_selection = chosen
+        elif toggle or extend:
+            groups = tuple(group_id for group_id in self._album_proxy.visible_ids() if group_id != "@unsupported")
+            self._group_selection = self._extended(
+                groups, self._group_selection, key, toggle, extend, self._group_anchor,
+            )
+        else:
+            self._group_selection = (key,)
+
+        if not extend or key == "@unsupported":
+            self._group_anchor = key
+        self._focus_group(key)
         self._refresh()
+
+    @Slot(str)
+    def focusContextGroup(self, key: str) -> None:
+        if key not in self._group_selection:
+            self.selectGroup(key)
+        elif key != self._group_id() and self._can_navigate():
+            # The menu contains single-album commands and batch commands. Point
+            # the first at the clicked album without disturbing the batch or anchor.
+            self._focus_group(key)
+            self._refresh()
 
     @Slot(int, bool, bool)
     def moveGroup(self, delta: int, extend: bool, additive: bool = False) -> None:
@@ -948,7 +966,7 @@ class QuickBackend(QObject):
 
     @Slot()
     def selectAllGroups(self) -> None:
-        if self._is_busy() or self._edit is not None or self._confirmation is not None:
+        if not self._can_navigate():
             return
 
         ids = tuple(key for key in self._album_proxy.visible_ids() if key != "@unsupported")
@@ -959,17 +977,19 @@ class QuickBackend(QObject):
         # The unsupported-files collection cannot become a lookup/merge
         # target. When it owns focus, choose a real album before highlighting
         # every supported group in its existing display order.
-        if self._group_id() not in ids:
-            self.selectGroup(ids[0])
-
         self._group_selection = ids
-        self._group_anchor = self._group_id()
-        self._album_proxy.set_highlighted(frozenset(ids))
-        self.changed.emit()
+        if self._group_id() in ids:
+            self._group_anchor = self._group_id()
+            self._album_proxy.set_highlighted(frozenset(ids))
+            self.changed.emit()
+        else:
+            self._group_anchor = ids[0]
+            self._focus_group(ids[0])
+            self._refresh()
 
     @Slot()
     def clearGroupSelection(self) -> None:
-        if self._is_busy() or self._edit is not None or self._confirmation is not None:
+        if not self._can_navigate():
             return
 
         # Clearing the operation targets leaves the current album and its
@@ -989,10 +1009,23 @@ class QuickBackend(QObject):
         if key not in ids:
             return
         self._selected = self._extended(ids, self._selected, key, toggle, extend, self._file_anchor)
-        self._file_focus = key
+        self._file_focus = key if key in self._selected else next(reversed(self._selected), "")
         if not extend:
             self._file_anchor = key
         self._refresh_review()
+
+    @Slot(str, list)
+    def restoreActivatedFiles(self, key: str, before_click: list[str]) -> None:
+        # The first click of a double-click already performed normal single
+        # selection. Restore only a live batch from the same visible group.
+        if not self._can_navigate() or self._selected != (key,):
+            return
+
+        chosen = set(before_click)
+        ids = self._file_proxy.visible_ids()
+        if key in chosen and len(chosen) > 1 and chosen.issubset(ids):
+            self._selected = tuple(file_id for file_id in ids if file_id in chosen)
+            self._refresh_review()
 
     @Slot(int, bool, bool)
     def moveFileExtended(self, delta: int, extend: bool, additive: bool = False) -> None:
@@ -1004,20 +1037,7 @@ class QuickBackend(QObject):
 
     @Slot(str, bool)
     def selectFile(self, file_id: str, toggle: bool) -> None:
-        group = self._group()
-        if self._is_busy() or group is None or not any(source.file_id == file_id for source in group.group.files):
-            return
-
-        selected = set(self._selected) if toggle else set()
-        if file_id in selected:
-            selected.remove(file_id)
-        else:
-            selected.add(file_id)
-
-        self._selected = tuple(key for key in self._file_proxy.visible_ids() if key in selected)
-        self._file_focus = file_id
-        self._file_anchor = file_id
-        self._refresh_review()
+        self.selectFileExtended(file_id, toggle, False)
 
     @Slot()
     def selectAllFiles(self) -> None:
@@ -1051,7 +1071,7 @@ class QuickBackend(QObject):
             self._is_busy()
             or self._edit is not None
             or group is None
-            or group.requires_rescan
+            or (included and group.requires_rescan)
             or not any(source.file_id == file_id for source in group.group.files)
         ):
             return
@@ -1062,42 +1082,37 @@ class QuickBackend(QObject):
 
     @Slot()
     def toggleSelectedIncluded(self) -> None:
-        include = not set(self._selected).issubset(self._included)
-        for file_id in self._selected:
-            self.setIncluded(file_id, include)
+        if not self._selected or self._edit is not None:
+            return
+
+        # A stale group can only remove queued members. Apply the whole change
+        # once so a batch never rebuilds the review for each intermediate count.
+        self.includeSelection(self._files.can_add_files() and not self._included.issuperset(self._selected))
 
     @Slot(str)
     def selectField(self, field: str) -> None:
-        if self._edit is not None or field not in {item.value for item in MetadataField}:
-            return
+        self.selectFieldExtended(field, False, False)
 
-        self._field = MetadataField(field)
-        self._field_anchor = field
-        self._fields = (self._field,)
+    def _publish_field_selection(self) -> None:
         self._restore_proposal()
-        self._review_proxy.set_highlighted(frozenset({field}))
+        self._review_proxy.set_highlighted(frozenset(item.value for item in self._fields))
         self.changed.emit()
 
     @Slot(str, bool, bool)
     def selectFieldExtended(self, field: str, toggle: bool, extend: bool) -> None:
-        if self._edit is not None:
+        if self._edit is not None or field not in MetadataField:
             return
-        anchor = self._field_anchor
+
         fields = self._extended(
             tuple(item.value for item in MetadataField),
             tuple(item.value for item in self._fields),
-            field,
-            toggle,
-            extend,
-            anchor,
+            field, toggle, extend, self._field_anchor,
         )
-        self.selectField(field)
-        if extend:
-            self._field_anchor = anchor
+        if not extend:
+            self._field_anchor = field
         self._fields = tuple(MetadataField(item) for item in fields)
-        if self._fields and self._field not in self._fields:
-            self._field = self._fields[0]
-        self._refresh_review()
+        self._field = MetadataField(field) if not fields or field in fields else self._fields[0]
+        self._publish_field_selection()
 
     @Slot(int, bool, bool)
     def moveFieldExtended(self, delta: int, extend: bool, additive: bool = False) -> None:
@@ -1110,7 +1125,7 @@ class QuickBackend(QObject):
 
     @Slot()
     def selectAllFields(self) -> None:
-        if self._is_busy() or self._edit is not None or self._confirmation is not None or not self._scope_ids():
+        if not self._can_navigate() or not self._scope_ids():
             return
 
         # Retain the focused field as the next Shift-selection anchor while
@@ -1118,13 +1133,11 @@ class QuickBackend(QObject):
         # scope only; they do not accept values or add files to the write batch.
         self._fields = tuple(MetadataField)
         self._field_anchor = self._field.value
-        self._restore_proposal()
-        self._review_proxy.set_highlighted(frozenset(field.value for field in self._fields))
-        self.changed.emit()
+        self._publish_field_selection()
 
     @Slot()
     def clearFieldSelection(self) -> None:
-        if self._is_busy() or self._edit is not None or self._confirmation is not None:
+        if not self._can_navigate():
             return
 
         # The private focus identity remains available, but an empty highlight
@@ -1132,9 +1145,7 @@ class QuickBackend(QObject):
         # Title through moveFieldExtended's established empty-selection rule.
         self._fields = ()
         self._field_anchor = self._field.value
-        self._restore_proposal()
-        self._review_proxy.set_highlighted(frozenset())
-        self.changed.emit()
+        self._publish_field_selection()
 
     @Slot(str)
     def setReviewScope(self, scope: str) -> None:
@@ -1173,7 +1184,21 @@ class QuickBackend(QObject):
 
     @Slot()
     def includeScope(self) -> None:
-        self.set_included_file_ids(self._included | set(self._scope_ids()))
+        if self._closed or self._is_busy() or self._edit is not None:
+            return
+
+        pending = frozenset(self._scope_ids()) - self._included
+        additions, exclusions = self._scope_inclusion(pending)
+        if additions:
+            self.set_included_file_ids(self._included | additions)
+
+        if exclusions:
+            added_count = len(additions)
+            skipped_count = len(pending) - added_count
+            self.set_status(
+                f"Added {added_count} {'file' if added_count == 1 else 'files'}. "
+                f"Skipped {skipped_count} ({', '.join(exclusions)})."
+            )
 
     @Slot(str)
     def setProposal(self, key: str) -> None:
@@ -1288,7 +1313,7 @@ class QuickBackend(QObject):
 
     @Slot(str)
     def reviewAction(self, action: str) -> None:
-        eligible = self._can_review_filenames() if action == "accept_safe_additions" else self._can_edit()
+        eligible = self.canAcceptSafe if action == "accept_safe_additions" else self._can_edit()
         if (
             not eligible
             or self._edit is not None

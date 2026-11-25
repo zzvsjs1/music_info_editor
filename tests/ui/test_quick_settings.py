@@ -93,6 +93,20 @@ def test_preferences_are_staged_and_cancel_discards_edits(settings):
     assert facade.draft["template"] == original.rename.template
 
 
+@pytest.mark.parametrize("child", ["", "backup", "disc/../backup"])
+def test_backup_directory_must_be_outside_loaded_library(settings, tmp_path, child):
+    host, facade = settings
+    library = tmp_path / "music"
+    host.set_state(SessionState(root=library))
+    assert facade.open()
+    facade.setField("backupEnabled", True)
+    facade.setField("backupDirectory", str(library / child))
+    assert not facade.save()
+    assert "outside" in facade.fieldErrors["backupDirectory"].lower()
+    facade.setField("backupDirectory", str(tmp_path / "music-backups"))
+    assert facade.save()
+
+
 @pytest.mark.parametrize(("name", "value"), [
     ("trackDigits", True),
     ("proxyPort", "8080"),

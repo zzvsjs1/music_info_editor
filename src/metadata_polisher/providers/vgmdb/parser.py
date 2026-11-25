@@ -106,7 +106,7 @@ class _MergedTrack:
     printed_number: str | None
 
 
-type _PositionKey = tuple[Literal["number", "row"], int]
+type _PositionKey = tuple[Literal["number", "row"], int] | tuple[Literal["printed"], str]
 type _TrackKey = tuple[_PositionKey, int]
 
 
@@ -557,10 +557,12 @@ def _tracklist_languages(document: _Node) -> tuple[tuple[str | None, str | None]
     return tuple(_language(_text(item)) for item in _find_all(navigation[0], tag="li"))
 
 
-def _position_key(number: int | None, row: int) -> _PositionKey:
-    # Row order aligns unnumbered language variants without inventing a source
-    # number. Separate key spaces keep an unknown first row distinct from one.
-    return ("number", number) if number is not None else ("row", row)
+def _position_key(number: int | None, row: int, printed: str | None = None) -> _PositionKey:
+    if number is not None:
+        return ("number", number)
+
+    # Separate identities preserve labels such as B1 and keep a blank first row distinct from track one.
+    return ("printed", printed) if printed is not None else ("row", row)
 
 
 def _merge_track_variant(
@@ -624,26 +626,30 @@ def _ordered_track_keys(predecessors: dict[_TrackKey, set[_TrackKey]]) -> tuple[
 
 def _release_medium(medium: _MergedMedium) -> ReleaseMedium:
     """Freeze accumulated language evidence without inferring track credits."""
-    views = [
-        (view, language, script, Counter(_position_key(track.number, row) for row, track in enumerate(view.tracks, 1)))
-        for view, language, script in medium.views
-    ]
+    views = []
     maximum_counts: Counter[_PositionKey] = Counter()
-    for _view, _language, _script, counts in views:
+    for view, language, script in medium.views:
+        rows = [
+            (_position_key(track.number, row, track.printed_number), track)
+            for row, track in enumerate(view.tracks, 1)
+        ]
+        counts = Counter(key for key, _ in rows)
+        views.append((rows, language, script, counts))
         maximum_counts |= counts
 
+    longest_view = max(len(entry[0]) for entry in views)
     merged_tracks: dict[_TrackKey, _MergedTrack] = {}
     if any(count > 1 for count in maximum_counts.values()):
         # Prefer the most extensive source for the initial track facts.
-        views.sort(key=lambda entry: len(entry[0].tracks), reverse=True)
+        views.sort(key=lambda entry: len(entry[0]), reverse=True)
 
     predecessors: dict[_TrackKey, set[_TrackKey]] = {}
-    for view, language, script, counts in views:
+    for rows, language, script, counts in views:
         seen: Counter[_PositionKey] = Counter()
         previous: _TrackKey | None = None
-        for row, track in enumerate(view.tracks, 1):
-            key = _position_key(track.number, row)
-            if counts[key] != maximum_counts[key]:
+        for key, track in rows:
+            # A shorter translation may omit any row. Its position alone cannot identify a track.
+            if counts[key] != maximum_counts[key] or (key[0] == "row" and len(rows) < longest_view):
                 continue
             seen[key] += 1
             track_key = (key, seen[key])
@@ -699,10 +705,10 @@ def _merged_media(document: _Node) -> tuple[ReleaseMedium, ...]:
     merged: dict[_PositionKey, _MergedMedium] = {}
 
     for view_index, view in enumerate(views):
-        if view_index < len(languages):
+        language, script = _language(view.attributes.get("lang"))
+        # Navigation order is meaningful only when each listed language has a view.
+        if language is None and len(languages) == len(views):
             language, script = languages[view_index]
-        else:
-            language, script = _language(view.attributes.get("lang"))
 
         for medium_index, medium in enumerate(_view_media(view), start=1):
             medium_key = _position_key(medium.number, medium_index)

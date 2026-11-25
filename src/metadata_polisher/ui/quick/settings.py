@@ -70,7 +70,7 @@ positions. A track without a disc number uses disc 1 for ordering; files without
 either number follow in filename order. Right-click a file header and choose
 Disc / track order to restore the default. Selection and inclusion stay with
 their files. Metadata review fields keep their fixed order.</p>
-<p>Short windows move secondary commands into More actions and the files' More menu.
+<p>Short windows move secondary commands into Library actions and File actions.
 Narrow review tables show Field, Final and Status first; scroll for the original
 and proposed values or open Show full values.</p>
 <h3>Keyboard reference</h3>
@@ -80,7 +80,7 @@ Ctrl+Shift+Up/Down: add a range to the selection<br>
 Ctrl+A in tracks: select all displayed tracks<br>Ctrl+Shift+A: clear highlighting<br>
 Space in tracks: toggle inclusion in the write batch<br>
 Left / Right in a table: reveal columns<br>Menu or Shift+F10: column settings<br>
-Enter on a track or Ctrl+E: open review<br>F2 on a field: manual value<br>
+Enter on a track or Ctrl+E: review the highlighted files<br>F2 on a field: manual value<br>
 Alt+Left / Alt+Right: previous / next track<br>Ctrl+Z in review: undo review<br>
 Ctrl+L: find metadata for selected albums<br>Ctrl+Enter: Review &amp; Apply<br>
 Escape: close the current review/dialogue<br>F1: open this help</p>
@@ -344,8 +344,11 @@ class QuickSettings(QObject):
             except (TypeError, ValueError) as error:
                 errors["networkMode"] = str(error)
 
-        if self._draft.backup_enabled and not self._draft.backup_directory.strip():
-            errors["backupDirectory"] = "Choose a backup directory when permanent backups are enabled."
+        backup_error = BackupSettings(self._draft.backup_enabled, self._draft.backup_directory).directory_error(
+            self._host.session_state.root
+        )
+        if backup_error:
+            errors["backupDirectory"] = backup_error
 
         return errors
 

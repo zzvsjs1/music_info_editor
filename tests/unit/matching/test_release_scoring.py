@@ -48,6 +48,7 @@ def make_local_file(
     filename_disc: int | None = None,
     duration_seconds: float | None = 180.0,
     track_number: int | None = None,
+    track_total: int | None = None,
     track_state: FieldReadState | None = None,
 ) -> LocalMediaFile:
     # Allow fixtures to carry a raw value whose state is not PRESENT. These
@@ -70,7 +71,7 @@ def make_local_file(
         FieldReadState.PRESENT if disc_number is not None or disc_total is not None else FieldReadState.MISSING
     )
     states[MetadataField.TRACK] = track_state or (
-        FieldReadState.PRESENT if track_number is not None else FieldReadState.MISSING
+        FieldReadState.PRESENT if track_number is not None or track_total is not None else FieldReadState.MISSING
     )
 
     return LocalMediaFile(
@@ -81,7 +82,7 @@ def make_local_file(
                 title=title,
                 album=album,
                 album_artists=album_artists,
-                track=Position(number=track_number),
+                track=Position(number=track_number, total=track_total),
                 disc=Position(number=disc_number, total=disc_total),
                 date=date,
             ),
@@ -155,6 +156,48 @@ def make_candidate(
 
 def evidence_codes(result: ReleaseScore) -> set[str]:
     return {item.code for item in result.evidence}
+
+
+@pytest.mark.parametrize("first_number,first_total,second_total,second_state,expected_total,conflict", [
+    (1, 12, 8, FieldReadState.UNREADABLE, 12, False),
+    (1, 12, 8, FieldReadState.UNSUPPORTED, 12, False),
+    (1, 12, 8, FieldReadState.PRESENT, None, True),
+    (1, 1, None, FieldReadState.MISSING, None, True),
+    (13, 12, None, FieldReadState.MISSING, None, True),
+])
+def test_track_total_requires_consistent_present_tags_compatible_with_observed_tracks(
+    first_number, first_total, second_total, second_state, expected_total, conflict,
+):
+    files = (make_local_file(1, title="Intro", track_number=first_number, track_total=first_total),
+             make_local_file(2, title="Finale", track_total=second_total, track_state=second_state))
+    local = build_local_release_evidence(make_group(*files))
+    assert local.track_total == expected_total
+    assert any(item.code == MatchReasonCode.LOCAL_TRACK_TOTAL_CONFLICT for item in local.notices) == conflict
+    if conflict:
+        medium = ReleaseMedium(1, None, (make_provider_track(1, "Intro"), make_provider_track(2, "Finale")))
+        score = score_release_medium(local, make_candidate("short", (medium,)), medium)
+        assert score.classification is not MatchClassification.HIGH
+        assert MatchReasonCode.TRACK_COUNT_EXACT not in evidence_codes(score)
+
+
+@pytest.mark.parametrize("track_total", [3, 12])
+def test_tagged_partial_folder_requires_review_even_when_every_visible_row_matches(track_total: int) -> None:
+    files = (
+        make_local_file(1, title="Intro", track_number=1, track_total=track_total),
+        make_local_file(2, title="Finale", track_number=2, track_total=track_total),
+    )
+    # A mixed-mode sampler supplies two audio rows but has incompatible track-count semantics.
+    tracks = (make_provider_track(1, "Intro"), make_provider_track(2, "Finale"))
+    medium = ReleaseMedium(1, None, tracks, has_data_tracks=True)
+    local = build_local_release_evidence(make_group(*files))
+    score = score_release_medium(local, make_candidate("sampler", (medium,)), medium)
+
+    assert score.score == 100.0
+    assert score.classification is MatchClassification.REVIEW
+    assert MatchReasonCode.TRACK_COUNT_UNAVAILABLE in evidence_codes(score)
+    assert MatchReasonCode.TRACK_COMPARISON_PARTIAL in evidence_codes(score)
+    title_agreement = next(item for item in score.evidence if item.code == MatchReasonCode.TRACK_TITLE_ORDER_EXACT)
+    assert f"2/{track_total} positions" in title_agreement.detail
 
 
 def test_policy_centralises_exact_release_weights_thresholds_and_mapping_tolerances() -> None:

@@ -74,6 +74,7 @@ _STRONG_LOCAL_CONFLICTS = frozenset(
         MatchReasonCode.LOCAL_YEAR_CONFLICT,
         MatchReasonCode.LOCAL_DISC_CONFLICT,
         MatchReasonCode.LOCAL_DISC_TOTAL_CONFLICT,
+        MatchReasonCode.LOCAL_TRACK_TOTAL_CONFLICT,
     }
 )
 
@@ -152,7 +153,6 @@ class _TrackComparison:
 
     pairs: tuple[TrackPair, ...]
     uses_numbers: bool = False
-    has_unpaired_tracks: bool = False
 
 
 def _has_complete_unique_numbers(numbers: tuple[int | None, ...]) -> bool:
@@ -209,7 +209,6 @@ def _preliminary_track_comparison(
             TrackPair(local=local_track, provider=provider_track)
             for local_track, provider_track in zip(local.tracks, medium.tracks, strict=False)
         ),
-        has_unpaired_tracks=len(local.tracks) != len(medium.tracks),
     )
     local_numbers = tuple(track.track_number for track in local.tracks)
     provider_numbers = tuple(
@@ -264,20 +263,13 @@ def _preliminary_track_comparison(
         # comparison. Number-specific reasons describe an actual repaired gap.
         return positional
 
-    sequence_length = max(len(local.tracks), len(medium.tracks))
-
-    return _TrackComparison(
-        pairs=pairs,
-        uses_numbers=True,
-        has_unpaired_tracks=len(pairs) < sequence_length,
-    )
+    return _TrackComparison(pairs=pairs, uses_numbers=True)
 
 
 def _track_title_dimension(
-    local: LocalReleaseEvidence,
-    medium: ReleaseMedium,
-    weight: float,
     comparison: _TrackComparison,
+    sequence_length: int,
+    weight: float,
 ) -> TrackTitleResult:
     similarities: list[float] = []
 
@@ -295,7 +287,6 @@ def _track_title_dimension(
     # Coverage measures how much of the larger sequence had usable title
     # pairs. Three exact pairs out of ten yield perfect title agreement but
     # only 0.3 coverage, which is too little to justify HIGH confidence.
-    sequence_length = max(len(local.tracks), len(medium.tracks))
     coverage = len(similarities) / sequence_length if sequence_length else 0.0
 
     if not similarities:
@@ -347,12 +338,16 @@ def _track_count_dimension(
     medium: ReleaseMedium,
     weight: float,
 ) -> DimensionResult:
-    local_count = len(local.tracks)
+    # A tagged medium total can identify the edition even when only some of
+    # its files are present. Visible-row coverage is assessed independently.
+    local_count = local.track_total if local.track_total is not None else len(local.tracks)
     # A visible row count cannot establish an exact match when the provider
     # supplied only part of its listing or has unsupported count semantics.
     provider_count = medium.track_total
 
-    if local_count == 0 or provider_count is None:
+    if local_count == 0 or provider_count is None or any(
+        notice.code == MatchReasonCode.LOCAL_TRACK_TOTAL_CONFLICT for notice in local.notices
+    ):
         return DimensionResult(
             evidence=_evidence(
                 MatchReasonCode.TRACK_COUNT_UNAVAILABLE,
@@ -363,12 +358,17 @@ def _track_count_dimension(
             strong_contradiction=False,
         )
 
+    count_detail = (
+        f"tagged total {local_count} ({len(local.tracks)} local files) and {provider_count} selected-medium tracks"
+        if local.track_total is not None else f"{local_count} local and {provider_count} selected-medium tracks"
+    )
+
     if local_count == provider_count:
         return DimensionResult(
             evidence=_evidence(
                 MatchReasonCode.TRACK_COUNT_EXACT,
                 weight,
-                f"Track count agrees: {local_count} local and {provider_count} selected-medium tracks.",
+                f"Track count agrees: {count_detail}.",
             ),
             available=bool(weight),
             strong_contradiction=False,
@@ -384,7 +384,7 @@ def _track_count_dimension(
         evidence=_evidence(
             MatchReasonCode.TRACK_COUNT_CONTRADICTION,
             weight * similarity,
-            f"Track count conflicts: {local_count} local and {provider_count} selected-medium tracks.",
+            f"Track count conflicts: {count_detail}.",
         ),
         available=bool(weight),
         strong_contradiction=True,
@@ -751,12 +751,9 @@ def _score_state(
 ) -> _ScoringState:
     weights = policy.release_weights
     comparison = _preliminary_track_comparison(local, medium, policy)
-    titles = _track_title_dimension(
-        local,
-        medium,
-        1.0,
-        comparison,
-    )
+    # A tagged total can establish missing positions even when every visible row pairs.
+    sequence_length = max(len(local.tracks), len(medium.tracks), local.track_total or 0)
+    titles = _track_title_dimension(comparison, sequence_length, 1.0)
 
     # Ask dimensions for agreement on a unit weight. This keeps the exact
     # fractional agreement separate from user-supplied weight magnitudes and
@@ -807,14 +804,11 @@ def _score_state(
     ]
     strong_contradiction = any(dimension.result.strong_contradiction for dimension in dimensions)
 
-    if comparison.has_unpaired_tracks:
-        # Counts can match even if one file is missing and another is extra.
-        # Supported common pairs remain useful, but that unresolved coverage
-        # cannot become HIGH merely because the two totals happen to cancel.
+    if len(comparison.pairs) < sequence_length:
         evidence.append(_evidence(
             MatchReasonCode.TRACK_COMPARISON_PARTIAL,
             0.0,
-            "Preliminary track correspondence leaves local or provider tracks unpaired; review is required.",
+            f"Preliminary track pairs cover {len(comparison.pairs)}/{sequence_length} positions. Review is required.",
         ))
         strong_contradiction = True
 

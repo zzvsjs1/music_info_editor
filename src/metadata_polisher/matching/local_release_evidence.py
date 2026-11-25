@@ -353,19 +353,16 @@ def build_local_release_evidence(group: AlbumGroup) -> LocalReleaseEvidence:
     if ordered_tracks.notice is not None:
         notices.append(ordered_tracks.notice)
 
-    tagged_disc_numbers: list[int] = []
-    filename_disc_numbers: list[int] = []
-    disc_number_sources: list[LocalEvidenceSource] = []
-    disc_totals: list[int] = []
     tracks: list[LocalTrackEvidence] = []
 
     # Select the numbering source globally, just as ordering does. A missing
     # tag among otherwise tagged files cannot be patched with a filename hint
     # to manufacture apparently complete, single-source numbering.
-    has_tagged_track_numbers = any(_present_track_number(file) is not None for file in files)
+    tagged_tracks = [file.read_result.metadata.track for file in files if _present(file, MetadataField.TRACK)]
+    highest_tagged_track = max((position.number or 0 for position in tagged_tracks), default=0)
 
     for file in ordered_tracks.files:
-        if has_tagged_track_numbers:
+        if highest_tagged_track:
             track_number = _present_track_number(file)
             track_number_source = LocalEvidenceSource.TAG
         else:
@@ -381,59 +378,41 @@ def build_local_release_evidence(group: AlbumGroup) -> LocalReleaseEvidence:
             )
         )
 
-    for file in files:
-        if _present(file, MetadataField.DISC):
-            tagged_disc_number = _positive_integer(file.read_result.metadata.disc.number)
-            tagged_disc_total = _positive_integer(file.read_result.metadata.disc.total)
-
-            if tagged_disc_number is not None:
-                tagged_disc_numbers.append(tagged_disc_number)
-
-            if tagged_disc_total is not None:
-                disc_totals.append(tagged_disc_total)
-
-        filename_disc_number = _positive_integer(file.filename_hints.disc_number)
-
-        if filename_disc_number is not None:
-            filename_disc_numbers.append(filename_disc_number)
-
     # The evidence tiers are global for the group: any usable real disc tag
     # outranks every filename hint. Filename consensus is considered only when
     # the group contains no usable tagged disc number at all.
-    if tagged_disc_numbers:
-        selected_disc_numbers = tagged_disc_numbers
-        disc_number_sources.append(LocalEvidenceSource.TAG)
-    else:
-        selected_disc_numbers = filename_disc_numbers
-
-        if filename_disc_numbers:
-            disc_number_sources.append(LocalEvidenceSource.FILENAME)
-
+    tagged_discs = [file.read_result.metadata.disc for file in files if _present(file, MetadataField.DISC)]
+    tagged_disc_numbers = [position.number for position in tagged_discs if position.number]
+    disc_source = LocalEvidenceSource.TAG if tagged_disc_numbers else LocalEvidenceSource.FILENAME
+    disc_numbers = tagged_disc_numbers or [
+        number for file in files if (number := _positive_integer(file.filename_hints.disc_number)) is not None
+    ]
     disc_number = _consensus_integer(
-        selected_disc_numbers,
+        disc_numbers,
         conflict_code=MatchReasonCode.LOCAL_DISC_CONFLICT,
         field_label="disc-number",
     )
     disc_total = _consensus_integer(
-        disc_totals,
+        (position.total for position in tagged_discs if position.total),
         conflict_code=MatchReasonCode.LOCAL_DISC_TOTAL_CONFLICT,
         field_label="disc-total",
     )
+    track_total = _consensus_integer(
+        (position.total for position in tagged_tracks if position.total),
+        conflict_code=MatchReasonCode.LOCAL_TRACK_TOTAL_CONFLICT,
+        field_label="track-total",
+    )
+    # A total can describe a partial folder. It cannot be smaller than the
+    # number of files or a track number established by a readable tag.
+    if track_total.value is not None and track_total.value < max(len(files), highest_tagged_track):
+        track_total = LocalEvidenceResult(None, LocalEvidenceNotice(
+            MatchReasonCode.LOCAL_TRACK_TOTAL_CONFLICT,
+            "The tagged track total is smaller than the observed file count or a tagged track number.",
+        ))
 
-    if disc_number.notice is not None:
-        notices.append(disc_number.notice)
-
-    if disc_total.notice is not None:
-        notices.append(disc_total.notice)
-
-    disc_number_source = None
-
-    if disc_number.value is not None:
-        disc_number_source = (
-            LocalEvidenceSource.TAG
-            if LocalEvidenceSource.TAG in disc_number_sources
-            else LocalEvidenceSource.FILENAME
-        )
+    for notice in (disc_number.notice, disc_total.notice, track_total.notice):
+        if notice is not None:
+            notices.append(notice)
 
     return LocalReleaseEvidence(
         album_title=album.value,
@@ -442,8 +421,9 @@ def build_local_release_evidence(group: AlbumGroup) -> LocalReleaseEvidence:
         disc_number=disc_number.value,
         disc_total=disc_total.value,
         tracks=tuple(tracks),
-        disc_number_source=disc_number_source,
+        disc_number_source=disc_source if disc_number.value is not None else None,
         notices=tuple(notices),
+        track_total=track_total.value,
     )
 
 

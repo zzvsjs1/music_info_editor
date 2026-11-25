@@ -141,6 +141,25 @@ def test_summary_only_reserves_the_included_rename_destinations(competing_rename
     assert facade.summaryCanApply
 
 
+def test_saved_backup_folder_inside_new_library_blocks_confirmation(apply_ui):
+    host, facade, service = apply_ui
+    directory = str(host.session_state.root / "backup")
+    backup = replace(host.app_settings.backup, enabled=True, directory=directory)
+    host.app_settings = replace(host.app_settings, backup=backup)
+    assert facade.beginApply()
+    assert "outside" in facade.summaryError.lower()
+    assert not facade.summaryCanApply and not facade.confirmApply()
+    assert not service.requests and not host.executor.pending
+
+
+def test_saved_backup_without_directory_explains_how_to_recover(apply_ui):
+    host, facade, _service = apply_ui
+    host.app_settings = replace(host.app_settings, backup=replace(host.app_settings.backup, enabled=True))
+    assert not facade.beginApply()
+    assert not facade.summaryVisible
+    assert "Choose a backup directory" in host.status
+
+
 def test_rename_dialogue_uses_prior_inclusion_and_current_choices(competing_renames):
     host, facade, ids = competing_renames
     host._selected = ids[:1]

@@ -78,6 +78,21 @@ class BackupSettings:
     enabled: bool = False
     directory: str = ""
 
+    def directory_error(self, library: Path | None) -> str:
+        """Validate the saved choice against the library currently being edited."""
+        if not self.enabled:
+            return ""
+        if not self.directory.strip():
+            return "Choose a backup directory when permanent backups are enabled."
+
+        try:
+            if library is not None and Path(self.directory).resolve().is_relative_to(library.resolve()):
+                return "Choose a backup directory outside the loaded music library."
+        except (OSError, ValueError) as error:
+            return f"Could not resolve the backup directory or library path: {error}"
+
+        return ""
+
 
 @dataclass(frozen=True)
 class ReportsSettings:

@@ -6,10 +6,10 @@ from pathlib import Path
 import pytest
 
 from metadata_polisher.domain.media import UnsupportedMediaFile
-from metadata_polisher.domain.metadata import FieldReadState, MetadataField
+from metadata_polisher.domain.metadata import FieldReadState, MetadataField, MetadataSnapshot, Position
 from metadata_polisher.domain.review import DecisionOrigin
 from metadata_polisher.ui.quick.backend import QuickBackend
-from tests.ui.helpers import ControlledExecutor, blocked_first_session
+from tests.ui.helpers import ControlledExecutor, blocked_first_session, make_group
 from tests.unit.session.test_batch_review import make_batch_session
 from tests.unit.session.test_review_editing import make_local_session, make_source
 
@@ -124,10 +124,107 @@ def test_safe_additions_do_not_require_highlighted_fields(make_backend):
     backend.selectField("title")
     backend.selectFieldExtended("title", True, False)
     assert backend.selectedFields == []
+    assert backend.canAcceptSafe
     backend.reviewAction("accept_safe_additions")
     reviewed = backend.session_state.groups[0].reviewed_files[0]
     assert (next(field for field in reviewed.reviews if field.field is MetadataField.GENRES).decision_origin
             is DecisionOrigin.USER)
+    assert not backend.canAcceptSafe
+
+
+def test_safe_additions_exclude_unmapped_track_fields(make_backend):
+    from tests.unit.session.test_review_editing import make_selected_session, proposal
+
+    state = make_selected_session((proposal(MetadataField.COMPOSERS, ("Composer",)),), mapping_resolved=False)
+    backend = make_backend(state)
+    backend.setReviewScope("library")
+    assert not backend.canAcceptSafe
+
+
+def test_adding_mixed_review_scope_keeps_stale_album_out_of_healthy_batch(make_backend):
+    state = blocked_first_session()
+    backend = make_backend(state)
+    backend.selectGroup(state.groups[1].group.group_id)
+    backend.setReviewScope("group")
+    backend.selectField("title")
+    backend.reviewAction("clear")
+    reviewed = backend.session_state
+    untouched = make_group("untouched", "unreviewed", "Other title")
+    backend.set_state(replace(reviewed, groups=(*reviewed.groups, untouched)))
+    backend.setReviewScope("library")
+    backend.includeScope()
+
+    healthy_ids = {source.file_id for source in state.groups[1].group.files}
+    assert set(backend.includedFileIds) == healthy_ids
+    assert backend.applyUi.canApply
+    assert not backend.canAddReviewScope
+    assert "1 file needs a rescan" in backend.reviewScopeLabel
+    assert "1 file awaiting review" in backend.reviewScopeLabel
+    assert "1 file needs a rescan" in backend.reviewMessage
+    assert "1 file awaiting review" in backend.reviewMessage
+    backend.selectGroup("blocked")
+    backend.setReviewScope("group")
+    assert "1 file needs a rescan" in backend.reviewScopeLabel
+    assert not backend.canAddReviewScope
+
+    backend.selectGroup("untouched")
+    assert not backend.canAddReviewScope
+    backend.selectFile("unreviewed", False)
+    backend.setReviewScope("selected")
+    assert backend.canAddReviewScope
+    backend.includeScope()
+    assert set(backend.includedFileIds) == healthy_ids | {"unreviewed"}
+
+
+@pytest.mark.parametrize("action", ("keep_existing", "include_rename"))
+def test_group_inclusion_keeps_untouched_siblings_awaiting_review(make_backend, action):
+    first, second = make_source("first.flac"), make_source("second.flac")
+    backend = make_backend(make_local_session(first, second))
+    backend.selectFile(first.file_id, False)
+    if action == "include_rename":
+        backend.renameAction(True)
+    else:
+        backend.selectField("title")
+        backend.reviewAction(action)
+
+    backend.setReviewScope("group")
+    backend.includeScope()
+    assert backend.includedFileIds == [first.file_id]
+    assert "1 file awaiting review" in backend.reviewScopeLabel
+
+
+def test_unchanged_filename_is_not_counted_as_a_rename(make_backend):
+    matching = make_source("01. Overture.flac")
+    other = make_source("source.flac", MetadataSnapshot(title="Finale", track=Position(2)))
+    backend = make_backend(make_local_session(matching, other))
+    backend.selectAllFiles()
+    backend.renameAction(True)
+    assert "Renames included: 1 of 2 files" in backend.renameValidation
+    backend.applyUi.showPreviews()
+    rows = {row["id"]: row for row in backend.applyUi.previewRows}
+    assert rows[matching.file_id]["decision"] == "Keep filename"
+    assert rows[other.file_id]["decision"] == "Include rename"
+    backend.selectFile(matching.file_id, False)
+    assert "Filename kept" in backend.renameValidation
+
+
+def test_rename_dialogue_explains_a_matching_filename_and_stays_out_of_empty_apply(make_backend):
+    source = make_source("01. Overture.flac")
+    backend = make_backend(make_local_session(source))
+    backend.selectFile(source.file_id, False)
+    facade = backend.applyUi
+    assert facade.beginRename()
+    assert "already matches" in facade.renameRows[0]["validation"]
+    assert not facade.renameCanAccept and not facade.acceptRename()
+    assert not facade.summaryVisible and not backend.includedFileIds and not backend.canUndo
+
+    facade.cancelRename()
+    backend.selectField("album")
+    backend.reviewAction("clear")
+    assert facade.beginRename() and facade.renameCanAccept
+    assert facade.acceptRename() and facade.summaryCanApply
+    assert facade.summaryRows[0]["decision"] == "Keep filename"
+    assert facade.summaryRows[0]["fieldNames"] == "Album"
 
 
 def test_filename_actions_reach_healthy_members_of_mixed_scope(make_backend):

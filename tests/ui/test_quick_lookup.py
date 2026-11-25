@@ -236,6 +236,32 @@ def test_search_draft_rejects_stale_session_and_preserves_other_query_hints(look
     assert query.local_track_count == 0  # This invisible filter would exclude partially owned albums.
 
 
+def test_search_preserves_punctuation_in_artist_names(lookup, qtbot):
+    host, facade, _provider = lookup
+    artists = ("A;B", 'C "Live"')
+    group = make_group(make_media_file("01.flac", title="Opening", album_artists=artists))
+    host.set_state(replace(host.session_state, groups=(GroupState(group=group),)))
+    facade.findSelected()
+    complete(qtbot, host)
+    facade.selectCandidate(facade.candidates[0]["key"])
+    assert facade.chooseCandidate()
+    complete(qtbot, host)
+    reviewed = host.session_state
+    assert reviewed.groups[0].selected_release is not None
+
+    assert facade.beginSearch()
+    assert not facade.commitSearch(facade.searchAlbum, '"Unclosed; name', facade.searchYear)
+    assert facade.searchVisible and "double quotes" in facade.searchError
+    assert host.session_state is reviewed
+
+    assert facade.commitSearch(facade.searchAlbum, facade.searchArtists, facade.searchYear)
+    assert host.session_state is reviewed
+
+    assert facade.beginSearch()
+    assert facade.commitSearch("Edited album", facade.searchArtists + '; "Guest; artist"', 2024)
+    assert host.session_state.groups[0].search_query_override.artists == (*artists, "Guest; artist")
+
+
 @pytest.mark.parametrize(("provider_id", "artists", "searchable"), [
     ("musicbrainz_direct", (), False), ("vgmdb", (), False),
     ("musicbrainz_direct", ("Artist",), True), ("vgmdb", ("Artist",), False),

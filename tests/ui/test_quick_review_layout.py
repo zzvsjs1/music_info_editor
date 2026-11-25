@@ -1,5 +1,7 @@
 """The review work area stays useful without authorising any disk writes."""
 
+from dataclasses import replace
+
 import pytest
 from PySide6.QtCore import QPointF
 from PySide6.QtGui import QFont
@@ -21,8 +23,20 @@ def inside(window, control):
     assert origin.y() + control.height() <= window.height() + 1
 
 
-def test_collapsed_sections_give_metadata_the_main_work_area(scene, qtbot):  # noqa: F811
+@pytest.fixture
+def matching_filename_scene(scene):  # noqa: F811
+    # A file already named by the saved template starts with no rename suggestion.
     window, interface = scene
+    state = interface.session_state
+    group, = state.groups
+    first, second = group.group.files
+    first = replace(first, path=first.path.with_name("01. First title.flac"))
+    interface.set_state(replace(state, groups=(replace(group, group=replace(group.group, files=(first, second))),)))
+    return window, interface
+
+
+def test_collapsed_sections_give_metadata_the_main_work_area(matching_filename_scene, qtbot):
+    window, interface = matching_filename_scene
     interface.selectFile("first", False)
     review = open_review(window, interface)
     review.resize(1080, 760)
@@ -68,8 +82,8 @@ def test_large_text_actions_do_not_slide_under_the_vertical_scrollbar(scene, qtb
     assert edge <= body.width() - body.property("effectiveScrollBarWidth") + 1
 
 
-def test_expanding_details_does_not_change_review_or_write_membership(scene, qtbot):  # noqa: F811
-    window, interface = scene
+def test_expanding_details_does_not_change_review_or_write_membership(matching_filename_scene, qtbot):
+    window, interface = matching_filename_scene
     interface.selectFile("first", False)
     interface.selectField("title")
     interface.set_status(interface.scanSummary)
@@ -77,6 +91,7 @@ def test_expanding_details_does_not_change_review_or_write_membership(scene, qtb
     snapshot = interface.session_state
     click_item(review, "filenameSectionButton")
     assert item(review, "filenameDetails").isVisible()
+    assert not item(review, "applyRenameButton").isEnabled()
     click_item(review, "scanDetailsButton")
     assert item(review, "reviewDiagnostics").isVisible()
     click_item(review, "fieldDetailsButton")
@@ -108,12 +123,10 @@ def test_footer_opens_final_review_without_submitting_a_write(scene, qtbot):  # 
     assert interface.includedFileIds == ["first"]
 
 
-def test_new_rename_suggestions_and_scan_warnings_open_their_details(scene, qtbot):  # noqa: F811
-    from dataclasses import replace
-
+def test_new_rename_suggestions_and_scan_warnings_open_their_details(matching_filename_scene, qtbot):
     from metadata_polisher.domain.errors import Issue, MediaErrorCode
 
-    window, interface = scene
+    window, interface = matching_filename_scene
     interface.selectFile("first", False)
     interface.selectField("title")
     review = open_review(window, interface)

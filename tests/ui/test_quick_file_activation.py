@@ -5,12 +5,12 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QWheelEvent, QWindow
+from PySide6.QtGui import QAccessible, QWheelEvent, QWindow
 from PySide6.QtQuick import QQuickItem, QQuickWindow
 from PySide6.QtTest import QSignalSpy, QTest
 
 from metadata_polisher.domain.metadata import Position
-from metadata_polisher.session.state import GroupSelection, SessionState
+from metadata_polisher.session.state import GroupSelection, SessionState, mark_groups_requires_rescan
 from metadata_polisher.ui.quick.application import create_quick_engine
 from metadata_polisher.ui.quick.backend import QuickBackend
 from tests.ui.helpers import ControlledExecutor, make_group
@@ -128,7 +128,7 @@ def test_activation_inside_highlighted_files_preserves_the_batch(file_scene, qtb
     table = window.findChild(QQuickItem, "fileTable")
     original_state = backend.session_state
     original_inclusion = backend.includedFileIds
-    table.cellActivated.emit("track-19", "track-19.flac", 2)
+    QTest.mouseDClick(window, Qt.MouseButton.LeftButton, pos=cell_point(window, table, "track-16"))
 
     qtbot.waitUntil(lambda: backend.reviewVisible)
     assert backend.selectedFileIds == ["track-16", "track-19"]
@@ -178,3 +178,85 @@ def test_enter_on_a_file_restores_a_minimised_review(file_scene, qtbot):
     assert review.visibility() != QWindow.Visibility.Minimized
     assert QTest.qWaitForWindowActive(review, 1000)
     assert backend.scopeFileIds == ["track-16"]
+
+
+@pytest.mark.parametrize("gesture", ["shortcut", "button"])
+def test_review_shortcut_respects_highlighted_files(file_scene, qtbot, gesture):
+    window, backend = file_scene
+    backend.setReviewScope("library")
+    table = window.findChild(QQuickItem, "fileTable")
+    table.forceActiveFocus()
+    if gesture == "shortcut":
+        QTest.keyClick(window, Qt.Key.Key_E, Qt.KeyboardModifier.ControlModifier)
+    else:
+        button = window.findChild(QQuickItem, "openReviewButton")
+        QTest.mouseClick(window, Qt.MouseButton.LeftButton,
+                         pos=button.mapToScene(QPointF(button.width() / 2, button.height() / 2)).toPoint())
+    qtbot.waitUntil(lambda: backend.reviewVisible)
+    assert backend.scopeFileIds == ["track-16"]
+
+
+def test_removing_highlight_navigates_from_remaining_file(file_scene):
+    window, backend = file_scene
+    for _ in range(2):
+        backend.selectFileExtended("track-19", True, False)
+    assert backend.selectedFileIds == ["track-16"]
+    assert backend.fileProgress == "16 of 34"
+    backend.moveFile(1)
+    assert backend.selectedFileIds == ["track-17"]
+
+
+def test_space_updates_batch_once_and_can_remove_stale_members(file_scene):
+    window, backend = file_scene
+    table = window.findChild(QQuickItem, "fileTable")
+    table.forceActiveFocus()
+    backend.selectAllFiles()
+    changed = QSignalSpy(backend.changed)
+    QTest.keyClick(window, Qt.Key.Key_Space)
+    assert len(backend.includedFileIds) == 34
+    assert changed.count() == 1
+
+    backend.set_state(mark_groups_requires_rescan(backend.session_state, ("album",)))
+    QTest.keyClick(window, Qt.Key.Key_Space)
+    assert backend.includedFileIds == []
+    QTest.keyClick(window, Qt.Key.Key_Space)
+    assert backend.includedFileIds == []
+
+
+def test_file_accessibility_identifies_focused_file_and_selected_cell(file_scene):
+    window, backend = file_scene
+    table = window.findChild(QQuickItem, "fileTable")
+    table.forceActiveFocus()
+    QAccessible.setActive(True)
+    cells = list(visual_items(table))
+    window._accessibility_cells = cells
+    name_cell = next(item for item in cells if item.property("stableId") == "track-16"
+                     and item.property("column") == 2)
+    toggle = next(item for item in cells if item.inherits("QQuickCheckBox") and item.isVisible()
+                  and item.parentItem().property("stableId") == "track-16")
+    interface = QAccessible.queryAccessibleInterface(table)
+    name_interface = QAccessible.queryAccessibleInterface(name_cell)
+    assert "Files" in interface.text(QAccessible.Text.Name)
+    assert "track-16.flac" in interface.text(QAccessible.Text.Name)
+    assert name_interface.state().selectable and name_interface.state().selected
+    assert "track-16.flac" in QAccessible.queryAccessibleInterface(toggle).text(QAccessible.Text.Name)
+
+
+def test_stale_included_file_still_offers_removal_by_checkbox(file_scene, qtbot):
+    window, backend = file_scene
+    backend.setIncluded("track-16", True)
+    backend.set_state(mark_groups_requires_rescan(backend.session_state, ("album",)))
+    table = window.findChild(QQuickItem, "fileTable")
+    qtbot.wait(80)
+    items = list(visual_items(table))
+    toggle = next((item for item in items if item.inherits("QQuickCheckBox") and item.isVisible()
+                   and item.parentItem().property("stableId") == "track-16"), None)
+    assert toggle is not None and toggle.property("checked")
+    QTest.mouseClick(window, Qt.MouseButton.LeftButton,
+                     pos=toggle.mapToScene(QPointF(toggle.width() / 2, toggle.height() / 2)).toPoint())
+    assert backend.includedFileIds == ["track-02"]
+    # A model refresh may recycle or destroy the original delegate. Inspect
+    # the live row rather than keeping an obsolete checkbox as the assertion.
+    qtbot.waitUntil(lambda: not any(item.inherits("QQuickCheckBox") and item.isVisible()
+                                   and item.parentItem().property("stableId") == "track-16"
+                                   for item in visual_items(table)))

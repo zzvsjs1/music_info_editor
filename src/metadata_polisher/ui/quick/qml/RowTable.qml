@@ -37,7 +37,7 @@ Control {
     readonly property var displayRows: sortedRows()
     readonly property var currentRow: currentIndex >= 0 && currentIndex < displayRows.length
         ? displayRows[currentIndex] : null
-    readonly property string details: rowDetails(currentRow)
+    property string details: rowDetails(currentRow)
     property string sortKey: ""
     property bool sortDescending: false
     property bool preferencesReady: false

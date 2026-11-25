@@ -1,9 +1,11 @@
 """QtQuick lookup orchestration over the shared provider and session services."""
 
+import csv
 import json
 import os
 from collections import deque
 from dataclasses import replace
+from io import StringIO
 from typing import TYPE_CHECKING, cast
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
@@ -48,6 +50,14 @@ from metadata_polisher.session.state import (
 
 if TYPE_CHECKING:
     from metadata_polisher.ui.quick.backend import QuickBackend
+
+
+def _format_search_artists(artists: tuple[str, ...]) -> str:
+    # The search field accepts semicolon-separated names. CSV quoting lets a
+    # literal semicolon or quotation mark survive editing unrelated hints.
+    buffer = StringIO(newline="")
+    csv.writer(buffer, delimiter=";").writerow(artists)
+    return buffer.getvalue().removesuffix("\r\n")
 
 
 def _failure_message(failure: ProviderFailure) -> str:
@@ -195,13 +205,20 @@ class QuickLookup(QObject):
                 coverage = f"{matched} / {matched + len(mapping.unmatched_local_file_ids)} local tracks"
 
             identity = json.dumps(entry.identity)
+            album = " / ".join(dict.fromkeys(title.value for title in release.titles)) or "Untitled release"
+            artists = "; ".join(release.album_artists)
+            details = [f"Album: {album}", f"Album artist: {artists or 'Unknown'}", f"Release ID: {release.release_id}"]
+            if release.source_url:
+                details.append(f"Source: {release.source_url}")
+
             rows.append(
                 {
                     "id": identity,
                     "key": identity,
                     "engine": release.engine_id,
                     "source": release.source_id,
-                    "album": " / ".join(dict.fromkeys(title.value for title in release.titles)) or "Untitled release",
+                    "album": f"{album} — {artists}" if artists else album,
+                    "releaseDetails": "\n".join(details),
                     "date": release.date or "—",
                     "disc": f"Disc {entry.medium.medium_number or '?'} / {release.disc_total or '?'} · "
                     f"{len(entry.medium.tracks)} loaded tracks",
@@ -420,7 +437,9 @@ class QuickLookup(QObject):
         str, lambda self: (self._search_query.album or "") if self._search_query else "", notify=changed
     )
     searchArtists = Property(
-        str, lambda self: "; ".join(self._search_query.artists) if self._search_query else "", notify=changed
+        str,
+        lambda self: _format_search_artists(self._search_query.artists) if self._search_query else "",
+        notify=changed,
     )
     searchYear = Property(int, lambda self: (self._search_query.year or 0) if self._search_query else 0, notify=changed)
     searchError = Property(str, lambda self: self._search_error, notify=changed)
@@ -753,10 +772,18 @@ class QuickLookup(QObject):
 
             # Replace only the editable hints, retaining distinctive local titles
             # and other captured evidence used by the shared lookup service.
+            names = self._search_query.artists
+            if artists != _format_search_artists(names):
+                try:
+                    parsed = next(csv.reader([artists], delimiter=";", skipinitialspace=True, strict=True))
+                except csv.Error as error:
+                    raise ValueError('Check the double quotes around artist names containing semicolons.') from error
+                names = tuple(name.strip() for name in parsed if name.strip())
+
             query = replace(
                 self._search_query,
                 album=album.strip() or None,
-                artists=tuple(value.strip() for value in artists.split(";") if value.strip()),
+                artists=names,
                 year=year or None,
             )
             if query != self._search_query:

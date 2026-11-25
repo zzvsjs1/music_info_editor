@@ -133,6 +133,125 @@ def test_numbered_variations_with_swapped_titles_and_durations_require_performer
         assert MatchReasonCode.TRACK_MAPPING_AMBIGUOUS in pair.reason_codes
 
 
+@pytest.mark.parametrize("local_durations,provider_durations,order", [
+    ((100.2, 106.2), (106, 100), (1, 0)),
+    ((100.2, 106.2), (None, None), (1, 0)),
+    ((100, 101, 102), (101, 102, 100), (1, 2, 0)),
+])
+def test_numbered_content_permutations_do_not_stage_another_tracks_performer(
+    local_durations, provider_durations, order,
+):
+    titles = tuple(f"Variation {letter}" for letter in "ABC"[:len(order)])
+    files = tuple(local(i, title, duration, number=i) for i, (title, duration) in enumerate(
+        zip(titles, local_durations, strict=True), 1,
+    ))
+    candidate = release(tuple(titles[i] for i in order), provider_durations)
+    lookup, selected = select(files, candidate)
+
+    assert lookup.release_ranking.entries[0].result.classification is MatchClassification.HIGH
+    assert MatchReasonCode.TRACK_MAPPING_AMBIGUOUS in selected.track_mapping.reason_codes
+    assert all(not file.change_set.final_metadata.artists for file in selected.reviewed_files)
+
+
+@pytest.mark.parametrize("provider_durations,expected_artists", [
+    ((103, 100, 100.2), ((), (), ("Performer 3",))),
+    ((100, 103, 100.2), (("Performer 1",), ("Performer 2",), ("Performer 3",))),
+])
+def test_repeated_titles_with_rounded_times_require_a_reciprocal_improvement(provider_durations, expected_artists):
+    # The third track has its own distinct title and an exact-length alias for
+    # the first. That one-way alias cannot hide a swap or implicate track 3.
+    titles = ("Interlude", "Interlude", "Bonus")
+    files = tuple(local(i, title, seconds, number=i) for i, (title, seconds) in
+                  enumerate(zip(titles, (100.2, 102.8, 100.2), strict=True), 1))
+    candidate = release(titles, provider_durations)
+    medium = candidate.media[0]
+    first, second, bonus = medium.tracks
+    candidate = replace(candidate, media=(replace(medium, tracks=(
+        first, second, replace(bonus, titles=(*bonus.titles, *first.titles)),
+    )),))
+    lookup, selected = select(files, candidate)
+
+    assert lookup.release_ranking.entries[0].result.classification is MatchClassification.HIGH
+    assert tuple(file.change_set.final_metadata.artists for file in selected.reviewed_files) == expected_artists
+
+
+@pytest.mark.parametrize("local_durations", [(100, None), (None, 100)])
+def test_one_missing_time_can_complete_a_supported_exchange_without_proving_one(local_durations):
+    files = tuple(local(i, "Interlude", seconds, number=i) for i, seconds in enumerate(local_durations, 1))
+    candidate = release(("Interlude", "Interlude"), (102, 100))
+    _, selected = select(files, candidate)
+
+    expected = ((), ()) if local_durations[0] == 100 else (("Performer 1",), ("Performer 2",))
+    assert tuple(file.change_set.final_metadata.artists for file in selected.reviewed_files) == expected
+
+
+@pytest.mark.parametrize("missing", ["file", "local number", "provider number"])
+@pytest.mark.parametrize("swapped", [False, True])
+def test_partial_numbering_exposes_the_alternative_before_staging_performers(missing, swapped):
+    titles = tuple(f"Variation {letter}" for letter in "ABCDE")
+    files = tuple(
+        local(i + 1, title, 100.2 + 1.25 * i, number=None if i == 2 and missing == "local number" else i + 1)
+        for i, title in enumerate(titles) if i != 2 or missing != "file"
+    )
+    order = (0, 1, 3, 2, 4) if swapped else tuple(range(5))
+    candidate = release(tuple(titles[i] for i in order), tuple(100 + 1.25 * i for i in order))
+    if missing == "provider number":
+        medium = candidate.media[0]
+        tracks = tuple(replace(track, track_number=None) if i == 2 else track for i, track in enumerate(medium.tracks))
+        candidate = replace(candidate, media=(replace(medium, tracks=tracks),))
+
+    _, selected = select(files, candidate)
+    mapping = selected.track_mapping
+    assert (MatchReasonCode.TRACK_MAPPING_AMBIGUOUS in mapping.reason_codes) == swapped
+    high = {pair.local_file_id: order[pair.provider_track_index]
+            for pair in mapping.mappings if pair.classification is MatchClassification.HIGH}
+    assert all(source == int(file_id.split("-")[1]) - 1 for file_id, source in high.items())
+    assert {"local-1", "local-2", "local-5"} <= high.keys()
+    if not swapped:
+        assert {"local-4"} <= high.keys()
+
+    for file in selected.reviewed_files:
+        if swapped and file.file_id in {"local-3", "local-4"}:
+            assert file.change_set.final_metadata.artists == ()
+
+
+def test_partial_folder_with_consistent_tagged_totals_ranks_full_release_before_sampler():
+    titles = ("Overture", "Finale")
+    files = []
+    for number, title in enumerate(titles, 1):
+        file = local(number, title, 60 * number, number=number)
+        read = file.read_result
+        files.append(replace(file, read_result=replace(
+            read, metadata=replace(read.metadata, track=Position(number, 12), date=None),
+            field_states={**read.field_states, MetadataField.DATE: FieldReadState.MISSING},
+        )))
+
+    full_titles = (*titles, *(f"Piece {number}" for number in range(3, 13)))
+    full = replace(release(full_titles, tuple(60 * n for n in range(1, 13))), release_id="full")
+    sampler = replace(release(titles, (60, 120)), release_id="sampler", date="2023")
+
+    class EditionsProvider(NativeFixtureProvider):
+        def search_releases(self, _query, _context):
+            return (sampler, full)
+
+    group = AlbumGroup("group", tuple(files), "Album", GroupingReason.DIRECTORY_ALBUM_CONSISTENT)
+    context = RequestContext("tagged-total", "auto")
+    service = LookupService(ProviderCoordinator((EditionsProvider(full),)))
+    lookup = service.search_and_rank_group(group, context)
+    first, second = lookup.release_ranking.entries
+
+    assert first.release == full
+    assert first.result.classification is MatchClassification.REVIEW
+    first_reasons = {item.code for item in first.result.evidence}
+    assert MatchReasonCode.TRACK_COUNT_EXACT in first_reasons
+    assert MatchReasonCode.TRACK_COMPARISON_PARTIAL in first_reasons
+    assert second.release == sampler
+    assert second.result.classification is not MatchClassification.HIGH
+    assert MatchReasonCode.TRACK_COUNT_CONTRADICTION in {item.code for item in second.result.evidence}
+    selected = service.select_candidate_metadata(group, lookup, second.identity, context)
+    assert all(file.change_set.final_metadata.date is None for file in selected.reviewed_files)
+
+
 @pytest.mark.parametrize("extra_local_title,extra_provider_title", [
     ("Variation C", "Finale"),
     ("Finale", "Variation C"),

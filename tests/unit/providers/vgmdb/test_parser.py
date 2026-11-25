@@ -221,6 +221,51 @@ def test_partial_translation_cannot_identify_which_repeated_number_it_describes(
     assert [[title.value for title in track.titles] for track in tracks] == [["Intro"], ["Finale"]]
 
 
+@pytest.mark.parametrize("shorter_first", [False, True])
+def test_partial_translation_uses_printed_side_label_instead_of_row(shorter_first: bool) -> None:
+    full = """<span lang="en"><table class="role">
+      <tr><td>A1</td><td>Intro</td><td class="time">2:00</td></tr>
+      <tr><td>B1</td><td>Finale</td><td class="time">4:00</td></tr></table></span>"""
+    partial = """<span lang="ja"><table class="role">
+      <tr><td>B1</td><td>終曲</td><td class="time">4:00</td></tr></table></span>"""
+    views = partial + full if shorter_first else full + partial
+    html = f'<h1><span class="albumtitle">Album</span></h1><div id="tracklist">{views}</div>'
+
+    tracks = parse_album_detail(html, source_url="https://vgmdb.net/album/42").media[0].tracks
+    assert [(t.printed_number, {title.value for title in t.titles}, t.duration_seconds) for t in tracks] == [
+        ("A1", {"Intro"}, 120), ("B1", {"Finale", "終曲"}, 240),
+    ]
+    assert all(not track.supports_automatic_numbering for track in tracks)
+
+
+@pytest.mark.parametrize("first_label", ["A1", ""])
+@pytest.mark.parametrize("shorter_first", [False, True])
+def test_unnumbered_row_in_a_shorter_translation_cannot_identify_a_track(first_label: str, shorter_first: bool) -> None:
+    full = f"""<span lang="en"><table class="role">
+      <tr><td>{first_label}</td><td>Intro</td></tr><tr><td>B1</td><td>Finale</td></tr></table></span>"""
+    partial = """<span lang="ja"><table class="role"><tr><td></td><td>Unidentified translation</td>
+      <td class="time">4:00</td></tr></table></span>"""
+    views = partial + full if shorter_first else full + partial
+    html = f'<h1><span class="albumtitle">Album</span></h1><div id="tracklist">{views}</div>'
+
+    tracks = parse_album_detail(html, source_url="https://vgmdb.net/album/42").media[0].tracks
+    assert [track.printed_number for track in tracks] == [first_label or None, "B1"]
+    assert [[title.value for title in track.titles] for track in tracks] == [["Intro"], ["Finale"]]
+    assert all(track.duration_seconds is None for track in tracks)
+
+
+@pytest.mark.parametrize("view_lang,expected_language", [('lang="ja"', "ja"), ("", None)])
+def test_missing_language_view_cannot_shift_navigation_labels(view_lang: str, expected_language: str | None) -> None:
+    html = f"""<h1><span class="albumtitle">Album</span></h1>
+    <ul id="tlnav"><li>English</li><li>Japanese</li></ul>
+    <div id="tracklist"><span {view_lang}><table class="role">
+    <tr><td>B1</td><td>終曲</td></tr></table></span></div>"""
+
+    title, = parse_album_detail(html, source_url="https://vgmdb.net/album/42").media[0].tracks[0].titles
+    assert title.value == "終曲"
+    assert title.language == expected_language
+
+
 @pytest.mark.parametrize("shorter_first", [True, False])
 def test_partial_language_views_preserve_relative_order_around_repeated_tracks(shorter_first: bool) -> None:
     repeated = """<span lang="en"><table class="role">

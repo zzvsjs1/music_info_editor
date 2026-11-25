@@ -15,10 +15,10 @@ from metadata_polisher.session.state import SessionState
 
 def reviewed_file_ids(state: SessionState) -> tuple[str, ...]:
     """List current reviewed files in visible group/file order, including blockers."""
+    # GroupState keeps reviewed_files in source-file order, including partial reviews.
     return tuple(
-        source.file_id for group in state.groups if not group.requires_rescan
-        for source in group.group.files
-        if any(review.file_id == source.file_id and review.change_set is not None for review in group.reviewed_files)
+        review.file_id for group in state.groups if not group.requires_rescan
+        for review in group.reviewed_files if review.change_set is not None
     )
 
 

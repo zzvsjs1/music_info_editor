@@ -602,9 +602,11 @@ ApplicationWindow {
                 ActionButton {
                     objectName: "includeReviewScopeButton"
                     text: backend.reviewScope === "selected" ? "Add selected files" : "Add reviewed files"
-                    enabled: reviewWindow.interactionEnabled && backend.scopeFileIds.length > 0
+                    enabled: reviewWindow.interactionEnabled && backend.canAddReviewScope
                     ToolTip.visible: hovered
-                    ToolTip.text: "Add the files being reviewed to Changes to apply. This does not write files."
+                    ToolTip.text: backend.reviewScope === "selected"
+                        ? "Add highlighted files to Changes to apply. Files that need a rescan are skipped."
+                        : "Add files with a current review to Changes to apply."
                     onClicked: backend.includeScope()
                 }
                 ActionButton {

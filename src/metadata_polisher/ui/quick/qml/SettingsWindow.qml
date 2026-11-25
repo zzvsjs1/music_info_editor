@@ -710,7 +710,7 @@ ApplicationWindow {
                     }
 
                     Label {
-                        text: "Backup directory"
+                        text: "Backup directory (outside the music library)"
                     }
 
                     RowLayout {

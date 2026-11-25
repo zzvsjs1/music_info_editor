@@ -29,6 +29,8 @@ def test_review_window_scope_and_inclusion_remain_independent(backend):
     backend.openReview()
     backend.setReviewScope("library")
     assert backend.scopeFileIds == ["one", "two"]
+    backend.selectField("title")
+    backend.reviewAction("keep_existing")
     backend.includeScope()
     assert backend.selectedFileIds == ["one"]
     assert backend.includedFileIds == ["one", "two"]

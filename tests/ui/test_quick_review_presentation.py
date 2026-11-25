@@ -132,14 +132,20 @@ def test_progress_scope_and_scan_labels_are_read_only(presentation_backend):
 
     assert backend.fileProgress == "2 of 2"
     assert backend.reviewScopeLabel == "1 file · No suggestions"
-    assert backend.filenameSummary == "No rename suggested"
-    assert backend.hasFilenameSuggestion is False
-    assert backend.proposedFilename == "No suggestion"
+    assert backend.filenameSummary == "Rename suggested"
+    assert backend.hasFilenameSuggestion
+    assert backend.proposedFilename == "01. Other title.flac"
+    backend.applyUi.showPreviews()
+    row, = backend.applyUi.previewRows
+    assert (row["preview"], row["validation"], row["decision"]) == (
+        "01. Other title.flac", "Ready", "Keep filename",
+    )
     assert backend.scanSummary == "Scanned 2 files in 1 album"
     assert backend.scanHasWarnings is False
     assert backend.scanDetails == ""
     assert backend.session_state is original
     assert backend.includedFileIds == []
+    assert not backend.hasPendingWork and not backend.canUndo
 
 
 def test_batch_progress_does_not_describe_a_single_focused_file(presentation_backend):
@@ -148,6 +154,27 @@ def test_batch_progress_does_not_describe_a_single_focused_file(presentation_bac
     assert backend.fileProgress == "2 files"
     backend.clearSelection()
     assert backend.fileProgress == "No files selected"
+
+
+def test_open_offline_preview_follows_saved_template_and_matches_staged_name(presentation_backend):
+    backend = presentation_backend
+    backend.selectFile("second", False)
+    backend.applyUi.showPreviews()
+    original = backend.session_state
+    backend.app_settings = replace(
+        backend.app_settings, rename=replace(backend.app_settings.rename, template="%title%-%tracknumber%"),
+    )
+    backend.set_state(original)
+
+    assert backend.proposedFilename == "Other title-01.flac"
+    assert backend.applyUi.previewRows[0]["preview"] == backend.proposedFilename
+    assert backend.session_state is original
+    assert not backend.hasPendingWork and not backend.executor.pending
+
+    backend.renameAction(True)
+    assert backend.applyUi.previewRows[0]["preview"] == "Other title-01.flac"
+    assert backend.applyUi.previewRows[0]["decision"] == "Include rename"
+    assert not backend.includedFileIds and not backend.executor.pending
 
 
 def test_review_feedback_omits_duplicate_scan_success_but_keeps_warnings(presentation_backend):

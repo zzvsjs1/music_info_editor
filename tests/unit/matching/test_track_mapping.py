@@ -362,7 +362,8 @@ def test_crossing_exact_titles_cannot_approve_weaker_same_order_pairs() -> None:
 
 @pytest.mark.parametrize("last_duration,ambiguous_files,high_files", [
     pytest.param(100.0, {"a", "b"}, {"middle"}, id="reciprocal-exact-content"),
-    pytest.param(100.01, set(), {"a", "middle"}, id="one-duration-only-close"),
+    pytest.param(100.01, {"a", "b"}, {"middle"}, id="rounded-duration"),
+    pytest.param(103.01, set(), {"a", "middle", "b"}, id="alternative-outside-close-tolerance"),
 ])
 def test_numbered_swap_considers_provider_aliases_and_reviewable_number_pairs(
     last_duration: float, ambiguous_files: set[str], high_files: set[str],
@@ -414,6 +415,39 @@ def test_swapped_aliases_require_review_when_only_one_number_explains_its_file(
 
     assert mapping_pairs(mapping) == (("a", 0), ("b", 1))
     assert all(pair.classification is expected for pair in mapping.mappings)
+
+
+@pytest.mark.parametrize("times", [(None, None, None), (100.2, 100, 100.2)])
+def test_shared_alias_in_one_direction_does_not_extend_a_numbered_cycle_to_another_file(times) -> None:
+    titles = ("Variation A", "Variation B", "Interlude")
+    local = tuple(make_local(title, title=title, tagged_number=i, duration=duration) for i, (title, duration) in
+                  enumerate(zip(titles, (times[0], None, times[2]), strict=True), 1))
+    last = make_provider(3, "Interlude", duration=times[2])
+    last = replace(last, titles=(*last.titles, LocalisedText("Variation A", "en", "Latn")))
+    release = make_release(
+        make_provider(1, titles[1], duration=None), make_provider(2, titles[0], duration=times[1]), last,
+    )
+
+    result = map_tracks(local, release, selected_medium_index=0)
+    high_files = {pair.local_file_id for pair in result.mappings if pair.classification is MatchClassification.HIGH}
+    assert high_files == {"Interlude"}
+
+
+def test_neutral_reciprocal_alias_cannot_extend_a_swap_through_the_same_track_twice() -> None:
+    titles = ("Variation A", "Variation B", "Variation C")
+    local = tuple(make_local(title, title=title, tagged_number=i, duration=None) for i, title in enumerate(titles, 1))
+    # A fits only track 2, and only B fits track 1. C can return from track 2
+    # only by displacing A again, so the A/B exchange leaves C at track 3.
+    tracks = tuple(
+        replace(make_provider(i, None, duration=None),
+                titles=tuple(LocalisedText(titles[j], "en", "Latn") for j in variants))
+        for i, variants in enumerate(((1,), (0, 1, 2), (1, 2)), 1)
+    )
+    result = map_tracks(local, make_release(*tracks), selected_medium_index=0)
+
+    assert {pair.local_file_id for pair in result.mappings if pair.classification is MatchClassification.HIGH} == {
+        "Variation C",
+    }
 
 
 def test_conflicting_printed_numbers_cannot_disambiguate_identical_tracks() -> None:

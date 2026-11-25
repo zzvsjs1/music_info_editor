@@ -230,6 +230,10 @@ class FileTableModel(QAbstractTableModel):
                 self.index(0, 0), self.index(len(self._rows) - 1, 0), [Qt.ItemDataRole.CheckStateRole],
             )
 
+    def can_add_files(self) -> bool:
+        """All rows belong to the same group or to the unsupported collection."""
+        return bool(self._rows and self._rows[0].can_include and self._inclusion_enabled)
+
     def set_inclusion_enabled(self, enabled: bool) -> None:
         """Freeze checkbox interaction while a confirmed operation is running."""
         if self._inclusion_enabled == enabled:
@@ -330,28 +334,34 @@ class FileTableModel(QAbstractTableModel):
 
         return (0, 0, 0, 0, text.casefold(), text, row.file_id)
 
+    def _row_at(self, index: QModelIndex | QPersistentModelIndex) -> FileTableRow | None:
+        if (
+            index.isValid() and index.model() is self
+            and 0 <= index.row() < len(self._rows) and 0 <= index.column() < len(FILE_TABLE_HEADERS)
+        ):
+            return self._rows[index.row()]
+        return None
+
+    def _inclusion_state(self, row: FileTableRow) -> Qt.CheckState | None:
+        # Keep a checked box on a stale file until the user removes it.
+        if row.file_id in self._included_file_ids:
+            return Qt.CheckState.Checked
+        return Qt.CheckState.Unchecked if row.can_include else None
+
     def data(
         self,
         index: QModelIndex | QPersistentModelIndex,
         role: int = Qt.ItemDataRole.DisplayRole,
     ) -> object | None:
-        if (
-            not index.isValid()
-            or index.model() is not self
-            or not 0 <= index.row() < len(self._rows)
-            or not 0 <= index.column() < len(FILE_TABLE_HEADERS)
-        ):
+        row = self._row_at(index)
+        if row is None:
             return None
-
-        row = self._rows[index.row()]
 
         if role == Qt.ItemDataRole.DisplayRole:
             return row.values[index.column()]
 
-        if role == Qt.ItemDataRole.CheckStateRole and index.column() == 0 and row.can_include:
-            # Membership is looked up by identity, so reordering rows cannot move
-            # an existing write checkbox onto a different audio file.
-            return Qt.CheckState.Checked if row.file_id in self._included_file_ids else Qt.CheckState.Unchecked
+        if role == Qt.ItemDataRole.CheckStateRole and index.column() == 0:
+            return self._inclusion_state(row)
 
         if role == Qt.ItemDataRole.AccessibleTextRole and index.column() == 0:
             return (
@@ -383,17 +393,13 @@ class FileTableModel(QAbstractTableModel):
         return None
 
     def flags(self, index: QModelIndex | QPersistentModelIndex) -> Qt.ItemFlag:
-        if (
-            not index.isValid()
-            or index.model() is not self
-            or not 0 <= index.row() < len(self._rows)
-            or not 0 <= index.column() < len(FILE_TABLE_HEADERS)
-        ):
+        row = self._row_at(index)
+        if row is None:
             return Qt.ItemFlag.NoItemFlags
 
         flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
 
-        if index.column() == 0 and self._rows[index.row()].can_include and self._inclusion_enabled:
+        if index.column() == 0 and self._inclusion_enabled and self._inclusion_state(row) is not None:
             flags |= Qt.ItemFlag.ItemIsUserCheckable
 
         return flags
@@ -415,8 +421,11 @@ class FileTableModel(QAbstractTableModel):
 
         # A checkbox requests an inclusion change using the stable file identity.
         # The owner updates the projection; no metadata or ChangeSet is edited here.
-        self.inclusion_requested.emit(
-            self._rows[index.row()].file_id, value in (Qt.CheckState.Checked, Qt.CheckState.Checked.value),
-        )
+        row = self._rows[index.row()]
+        include = value in (Qt.CheckState.Checked, Qt.CheckState.Checked.value)
+        if include and not row.can_include:
+            return False
+
+        self.inclusion_requested.emit(row.file_id, include)
 
         return True

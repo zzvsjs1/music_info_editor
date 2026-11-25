@@ -23,11 +23,11 @@ from metadata_polisher.execution.cancellation import CancellationToken
 from metadata_polisher.execution.events import FileSkipReason, OperationEventSink
 from metadata_polisher.infrastructure.logging_setup import redact_sensitive_text
 from metadata_polisher.infrastructure.reporting import ProcessingReportWriter, ReportWriteStatus
-from metadata_polisher.infrastructure.settings import AppSettings
+from metadata_polisher.infrastructure.settings import AppSettings, RenameSettings
 from metadata_polisher.infrastructure.transaction import TransactionalFileWriter
 from metadata_polisher.session.apply_preparation import prepare_apply_request, reviewed_file_ids
 from metadata_polisher.session.review_editing import apply_rename_choices
-from metadata_polisher.session.review_previews import scoped_change_sets
+from metadata_polisher.session.review_previews import scoped_change_sets, scoped_filename_previews
 from metadata_polisher.session.state import (
     OperationKind,
     SessionState,
@@ -104,6 +104,7 @@ class QuickApply(QObject):
         self._preview_state: SessionState | None = None
         self._preview_file_ids: tuple[str, ...] = ()
         self._preview_included: frozenset[str] = frozenset()
+        self._preview_settings: RenameSettings | None = None
 
         host.changed.connect(self._host_changed)
         host.bridge.completed.connect(self._completed)
@@ -236,11 +237,12 @@ class QuickApply(QObject):
         host = self._host
         state, settings = host.session_state, host.app_settings
         selected = self._included_ids()
+        backup_error = settings.backup.directory_error(state.root)
 
         try:
             request = prepare_apply_request(state, selected, settings, host._ids.next_id("APPLY"))
         except ValueError as error:
-            host.set_status(str(error))
+            host.set_status(backup_error or str(error))
             return False
 
         changes = scoped_change_sets(state, frozenset(selected))
@@ -254,7 +256,7 @@ class QuickApply(QObject):
 
         for change in changes:
             source = sources[change.file_id]
-            rename = change.rename_decision is RenameDecision.APPLY_RENAME and change.rename_preview is not None
+            rename = change.rename_requested
             final_name = change.rename_preview.new_path.name if rename and change.rename_preview else source.path.name
 
             # Keep the compact count in the table, but expose the actual fields
@@ -285,7 +287,8 @@ class QuickApply(QObject):
             )
 
         self._confirmation = _Confirmation(state, settings, host._included, request, summary)
-        self._summary_rows, self._summary_error = rows, ""
+        self._summary_rows = rows
+        self._summary_error = backup_error
         self.changed.emit()
         return True
 
@@ -300,7 +303,7 @@ class QuickApply(QObject):
         captured = self._confirmation
         host = self._host
 
-        if captured is None or not captured.summary.can_apply or not self._idle():
+        if captured is None or not self.summaryCanApply:
             return False
 
         if (
@@ -406,7 +409,7 @@ class QuickApply(QObject):
         sources = {source.file_id: source for group in original.groups for source in group.group.files}
         # Unticked rows now keep their filenames. Previously included files
         # outside this dialogue still reserve their queued names on acceptance.
-        scoped = scoped_change_sets(draft, frozenset(self._rename_ids), included_ids=self._rename_inclusion)
+        scoped = scoped_filename_previews(draft, frozenset(self._rename_ids), self._rename_inclusion, settings.rename)
         changes = {change.file_id: change for change in scoped}
         rows: list[dict[str, object]] = []
 
@@ -423,6 +426,8 @@ class QuickApply(QObject):
 
             if file_id not in self._rename_chosen:
                 status = blocked.get(file_id) or "Keep filename"
+            elif change is not None and preview is None and not errors:
+                status = "Filename already matches the template." + (" " + status if issues else "")
 
             rows.append(
                 {
@@ -441,7 +446,13 @@ class QuickApply(QObject):
         if blocked:
             counts.append(f"{len(blocked)} blocked. Untick blocked files or cancel to correct them.")
         self._rename_summary = f"Filename template: {settings.rename.template}\n" + " · ".join(counts)
-        self._rename_can_accept = bool(selected or keep) and not blocked
+        pending = self._rename_chosen | self._rename_inclusion
+        has_writes = any(
+            item.file_id in pending and item.change_set is not None
+            and (item.change_set.rename_requested or item.change_set.metadata_changes)
+            for group in draft.groups for item in group.reviewed_files
+        )
+        self._rename_can_accept = bool(keep or (selected and has_writes)) and not blocked
         self._rename_error = ""
         self.changed.emit()
 
@@ -514,13 +525,12 @@ class QuickApply(QObject):
             and self._preview_state.root == state.root
             and self._preview_file_ids == file_ids
             and self._preview_included == self._host._included
+            and self._preview_settings == self._host.app_settings.rename
         ):
             return
 
         selected = frozenset(file_ids)
-        changes_by_id = {
-            change.file_id: change for change in scoped_change_sets(state, selected, included_ids=self._host._included)
-        }
+        changes_by_id = {change.file_id: change for change in self._host._scope_filename_changes()}
         rows: list[dict[str, str]] = []
 
         for group in state.groups:
@@ -530,15 +540,20 @@ class QuickApply(QObject):
 
                 changes = changes_by_id.get(source.file_id)
                 preview = changes.rename_preview if changes else None
-                rename = changes is not None and changes.rename_decision is RenameDecision.APPLY_RENAME
-                issues = "; ".join(issue.message for issue in changes.validation.issues) if changes else "No review yet"
+                rename = changes is not None and changes.rename_requested
+                if changes is None:
+                    proposed_name, validation = "Unavailable", "Requires rescan"
+                else:
+                    proposed_name = preview.new_path.name if preview else "No filename change"
+                    validation = "; ".join(issue.message for issue in changes.validation.issues) or "Ready"
+
                 rows.append(
                     {
                         "id": source.file_id,
                         "current": format_library_path(source.path, state.root),
-                        "preview": preview.new_path.name if preview else "No filename change",
+                        "preview": proposed_name,
                         "decision": "Include rename" if rename else "Keep filename",
-                        "validation": issues or "Ready",
+                        "validation": validation,
                     }
                 )
 
@@ -546,6 +561,7 @@ class QuickApply(QObject):
         self._preview_state = state
         self._preview_file_ids = file_ids
         self._preview_included = self._host._included
+        self._preview_settings = self._host.app_settings.rename
 
     @Slot()
     def closePreviews(self) -> None:
