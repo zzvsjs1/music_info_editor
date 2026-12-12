@@ -1,4 +1,4 @@
-"""Enforce the 3.14 annotation policy and exercise its real runtime boundaries."""
+"""Enforce the 3.15 annotation policy and exercise its real runtime boundaries."""
 
 # Check both declarations and runtime consumers: source syntax alone cannot prove
 # that dataclasses, diagnostics and Qt slots work with native deferred annotations.
@@ -52,12 +52,12 @@ def test_python_runtime_and_declared_tool_targets_agree() -> None:
     with (PROJECT_ROOT / "pyproject.toml").open("rb") as stream:
         configuration = tomllib.load(stream)
 
-    assert sys.version_info[:2] == (3, 14)
+    assert sys.version_info[:2] == (3, 15)
     assert sys.implementation.name == "cpython"
     assert not sysconfig.get_config_var("Py_GIL_DISABLED")
-    assert configuration["project"]["requires-python"] == ">=3.14"
-    assert configuration["tool"]["ruff"]["target-version"] == "py314"
-    assert configuration["tool"]["mypy"]["python_version"] == "3.14"
+    assert configuration["project"]["requires-python"] == ">=3.15"
+    assert configuration["tool"]["ruff"]["target-version"] == "py315"
+    assert configuration["tool"]["mypy"]["python_version"] == "3.15"
 
 
 def test_dataclass_creation_replacement_and_diagnostic_field_walk() -> None:

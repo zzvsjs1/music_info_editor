@@ -201,6 +201,44 @@ def test_saved_wide_value_columns_also_prioritise_final_and_status(audit_scene, 
     assert cells[4].mapToItem(table, QPointF()).x() < cells[2].mapToItem(table, QPointF()).x()
 
 
+def test_compact_review_limits_a_wide_final_without_forgetting_its_width(audit_scene, qtbot):
+    window, backend = audit_scene
+    backend.selectFile(backend.session_state.groups[0].group.files[0].file_id, False)
+    backend.openReview()
+    review = window.findChild(QQuickWindow, "metadataReviewWindow")
+    table = item(review, "reviewTable")
+    table.setProperty("columnWidths", [125, 145, 180, 180, 600, 180])
+
+    for width in (600, 1450):
+        review.resize(width, 610)
+        qtbot.wait(100)
+        controls = list(visual_items(table))
+        review._audit_items = controls
+        cells = {obj.property("column"): obj for obj in controls
+                 if obj.property("stableId") == "title" and obj.isVisible() and obj.width() > 0}
+        for column in (0, 4, 1):
+            assert column in cells
+            right = cells[column].mapToItem(table, QPointF(cells[column].width(), 0)).x()
+            assert right <= table.width()
+
+        if width == 1450:
+            assert cells[4].width() == 600
+
+
+def test_compact_files_show_track_identity_without_horizontal_scrolling(audit_scene):
+    window, _backend = audit_scene
+    table = item(window, "fileTable")
+    controls = list(visual_items(table))
+    window._audit_items = controls
+    cells = {obj.property("column"): obj for obj in controls
+             if obj.property("row") == 0 and obj.property("stableId") and obj.isVisible() and obj.width() > 0}
+
+    for column in (0, 3, 5):
+        assert column in cells
+        right = cells[column].mapToItem(table, QPointF(cells[column].width(), 0)).x()
+        assert right <= table.width()
+
+
 def test_compact_window_does_not_open_a_submenu_without_user_input(audit_scene):
     window, _backend = audit_scene
     menus = [obj for obj in window.findChildren(QQuickItem) if obj.property("title") == "Language"]

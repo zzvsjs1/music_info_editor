@@ -225,6 +225,15 @@ def is_group_searchable(group: GroupState, provider_id: str | None = "musicbrain
     return provider_id == "musicbrainz_direct" and (has_album or any(artist.strip() for artist in query.artists))
 
 
+def is_incomplete_searchable_group(group: GroupState, provider_id: str | None) -> bool:
+    """Skip building a release query for an album with nothing to fill."""
+    return any(
+        read_state is FieldReadState.MISSING
+        for file in group.group.files
+        for read_state in file.read_result.field_states.values()
+    ) and is_group_searchable(group, provider_id)
+
+
 def incomplete_searchable_group_ids(
     state: SessionState, provider_id: str | None = "musicbrainz_direct",
 ) -> tuple[str, ...]:
@@ -232,12 +241,7 @@ def incomplete_searchable_group_ids(
     return tuple(
         group.group.group_id
         for group in state.groups
-        if is_group_searchable(group, provider_id)
-        and any(
-            read_state is FieldReadState.MISSING
-            for file in group.group.files
-            for read_state in file.read_result.field_states.values()
-        )
+        if is_incomplete_searchable_group(group, provider_id)
     )
 
 

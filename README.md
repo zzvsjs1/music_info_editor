@@ -8,10 +8,10 @@ It supports **FLAC, MP3, WAV, TAK and MPEG-4 audio** (`.m4a` and audio `.mp4`).
 
 If you have a portable build, keep its folder together and open `MetadataPolisher.exe`. Choose a writable location so the app can save its settings and logs.
 
-To run from source, install Python 3.14 and run these commands in PowerShell from the project folder.
+To run from source, install Python 3.15 and run these commands in PowerShell from the project folder.
 
 ```powershell
-py -3.14 -m venv .venv
+py -3.15 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .
 .\.venv\Scripts\python.exe -m metadata_polisher
 ```

@@ -7,6 +7,9 @@ import QtQuick.Window
 ApplicationWindow {
     id: window
     required property QtObject backend
+    // Qt can mark both a parent window and its transient review active.
+    // Only the one with keyboard focus should register their shared shortcuts.
+    readonly property bool ownsShortcuts: visible && activeFocusItem !== null
     readonly property bool interactionEnabled: !backend.busy && !backend.editing
                                                && !discardDialog.visible && !backend.confirmationVisible
                                                && !backend.libraryUi.discVisible
@@ -21,7 +24,9 @@ ApplicationWindow {
     minimumWidth: Math.min(840, Screen.desktopAvailableWidth - metrics.screenHorizontalMargin)
     minimumHeight: Math.min(580, Screen.desktopAvailableHeight - metrics.screenVerticalMargin)
     title: "Metadata Polisher"
-    color: palette.window
+    color: theme.surface
+
+    AppTheme { id: theme; target: window }
 
     UiMetrics {
         id: metrics
@@ -121,9 +126,9 @@ ApplicationWindow {
         width = Math.min(metrics.mainWidth, Screen.desktopAvailableWidth - metrics.screenHorizontalMargin);
         height = Math.min(metrics.mainHeight, Screen.desktopAvailableHeight - metrics.screenVerticalMargin);
         backend.layoutUi.watchWindow(window, "MainWindow");
-        albumsPane.SplitView.preferredWidth = backend.layoutUi.albumWidth;
+        albumsPane.SplitView.preferredWidth = backend.layoutUi.albumWidth || metrics.albumPaneWidth;
         groupTable.resetColumns(backend.layoutUi.columnWidths("MainWindow/groupView", groupTable.scaledWidths(metrics.albumColumns)),
-                                backend.layoutUi.hiddenColumns("MainWindow/groupView", []));
+                                backend.layoutUi.hiddenColumns("MainWindow/groupView", metrics.hiddenAlbumColumns));
         fileTable.resetColumns(backend.layoutUi.columnWidths("MainWindow/fileTableView", fileTable.scaledWidths(metrics.fileColumns)),
                                backend.layoutUi.hiddenColumns("MainWindow/fileTableView", metrics.hiddenFileColumns));
     }
@@ -200,7 +205,7 @@ ApplicationWindow {
         width = Math.min(metrics.mainWidth, Screen.desktopAvailableWidth - metrics.screenHorizontalMargin);
         height = Math.min(metrics.mainHeight, Screen.desktopAvailableHeight - metrics.screenVerticalMargin);
         albumsPane.SplitView.preferredWidth = metrics.albumPaneWidth;
-        groupTable.resetColumns(groupTable.scaledWidths(metrics.albumColumns), []);
+        groupTable.resetColumns(groupTable.scaledWidths(metrics.albumColumns), metrics.hiddenAlbumColumns);
         fileTable.resetColumns(fileTable.scaledWidths(metrics.fileColumns), metrics.hiddenFileColumns);
         reviewWindow.resetLayout();
     }
@@ -227,37 +232,37 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+O"
-        enabled: window.active && window.interactionEnabled
+        enabled: window.ownsShortcuts && window.interactionEnabled
         onActivated: folderDialog.open()
     }
 
     Shortcut {
         sequence: "F5"
-        enabled: window.active && window.interactionEnabled
+        enabled: window.ownsShortcuts && window.interactionEnabled
         onActivated: window.requestScan()
     }
 
     Shortcut {
         sequence: "Ctrl+E"
-        enabled: window.active && window.interactionEnabled && backend.libraryLoaded
+        enabled: window.ownsShortcuts && window.interactionEnabled && backend.libraryLoaded
         onActivated: window.openReview()
     }
 
     Shortcut {
         sequence: "F1"
-        enabled: window.active && window.interactionEnabled
+        enabled: window.ownsShortcuts && window.interactionEnabled
         onActivated: window.openHelp()
     }
 
     Shortcut {
         sequence: "Ctrl+L"
-        enabled: window.active && window.interactionEnabled && backend.lookupUi.canFind
+        enabled: window.ownsShortcuts && window.interactionEnabled && backend.lookupUi.canFind
         onActivated: backend.lookupUi.findSelected()
     }
 
     Shortcut {
         sequences: ["Ctrl+Return", "Ctrl+Enter"]
-        enabled: window.active && window.interactionEnabled && backend.applyUi.canApply
+        enabled: window.ownsShortcuts && window.interactionEnabled && backend.applyUi.canApply
         onActivated: backend.applyUi.beginApply()
     }
 
@@ -321,6 +326,7 @@ ApplicationWindow {
             spacing: metrics.controlSpacing
             ActionButton {
                 objectName: "findSelectedButton"
+                highlighted: !backend.applyUi.canApply
                 text: findSelectedAction.text
                 enabled: findSelectedAction.enabled
                 onClicked: findSelectedAction.trigger()
@@ -328,6 +334,7 @@ ApplicationWindow {
 
             ActionButton {
                 objectName: "findAllIncompleteButton"
+                flat: true
                 text: findAllAction.text
                 visible: !window.compactHeight
                 enabled: findAllAction.enabled
@@ -336,6 +343,7 @@ ApplicationWindow {
 
             ActionButton {
                 objectName: "groupToolsButton"
+                flat: true
                 text: window.compactHeight ? "Library actions" : "Group tools"
                 onClicked: groupMenu.popup()
             }
@@ -362,6 +370,7 @@ ApplicationWindow {
 
             ActionButton {
                 objectName: "settingsButton"
+                flat: true
                 text: settingsAction.text
                 visible: !window.compactHeight
                 enabled: settingsAction.enabled
@@ -370,6 +379,7 @@ ApplicationWindow {
 
             ActionButton {
                 objectName: "diagnosticsButton"
+                flat: true
                 text: diagnosticsAction.text
                 visible: !window.compactHeight
                 enabled: diagnosticsAction.enabled
@@ -390,7 +400,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
             orientation: Qt.Horizontal
-            handle: Rectangle { implicitWidth: 7; color: SplitHandle.hovered ? palette.mid : palette.midlight }
+            handle: Rectangle { implicitWidth: 7; color: SplitHandle.hovered ? theme.accent : theme.divider }
             ColumnLayout {
                 id: albumsPane
                 objectName: "albumsPane"
@@ -398,7 +408,9 @@ ApplicationWindow {
                 SplitView.minimumWidth: 150
                 spacing: window.compactHeight ? metrics.spacingCompact : metrics.spacing
                 Label {
-                    text: "Albums / groups"
+                    text: "Albums"
+                    font.bold: true
+                    font.pixelSize: window.font.pixelSize + 3
                     Layout.leftMargin: 9
                     Layout.topMargin: window.compactHeight ? metrics.spacingCompact : 9
                 }
@@ -421,7 +433,9 @@ ApplicationWindow {
                     enabled: window.interactionEnabled
                     currentRow: backend.currentGroupRow
                     columnWidths: scaledWidths(metrics.albumColumns)
-                    compactRows: true
+                    stretchLastColumn: true
+                    hiddenColumns: metrics.hiddenAlbumColumns
+                    subtitleColumn: hiddenColumns.includes(1) ? 0 : -1
                     gridLines: false
                     headerBold: false
                     headerAlignment: Qt.AlignLeft
@@ -447,7 +461,14 @@ ApplicationWindow {
                 SplitView.minimumWidth: 430
                 spacing: window.compactHeight ? metrics.spacingCompact : metrics.spacing
                 Label {
-                    text: "Files / tracks"
+                    text: backend.currentAlbumTitle || "Files"
+                    textFormat: Text.PlainText
+                    font.bold: true
+                    font.pixelSize: window.font.pixelSize + 3
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.rightMargin: 9
                     Layout.leftMargin: 9
                     Layout.topMargin: window.compactHeight ? metrics.spacingCompact : 9
                 }
@@ -459,6 +480,7 @@ ApplicationWindow {
                     spacing: metrics.controlSpacing
                     ActionButton {
                         objectName: "selectAllFilesButton"
+                        flat: true
                         text: "Select all"
                         enabled: window.interactionEnabled && backend.groupId.length > 0 && backend.files.rowCount() > 0
                         onClicked: backend.selectAllFiles()
@@ -466,6 +488,7 @@ ApplicationWindow {
 
                     ActionButton {
                         objectName: "clearFileSelectionButton"
+                        flat: true
                         text: clearFileSelectionAction.text
                         visible: !window.compactHeight
                         enabled: clearFileSelectionAction.enabled
@@ -489,6 +512,7 @@ ApplicationWindow {
 
                     ActionButton {
                         objectName: "compactFileActionsButton"
+                        flat: true
                         text: "File actions"
                         visible: window.compactHeight
                         enabled: window.interactionEnabled
@@ -528,6 +552,13 @@ ApplicationWindow {
                     canToggleInclusion: backend.groupId.length > 0
                     columnWidths: scaledWidths(metrics.fileColumns)
                     hiddenColumns: metrics.hiddenFileColumns
+                    columnOrder: [0, 3, 5, 2, 1, 4]
+                    leadingColumns: [0, 3, 5]
+                    leadingValueColumn: 5
+                    stretchColumns: [5]
+                    subtitleColumn: 5
+                    compactRows: window.compactHeight
+                    showFilenameWithTitle: width < 650
                     emptyText: backend.libraryLoaded && backend.albumModel.rowCount() > 0
                         ? "Select an album to see its files." : ""
                     onRowSelected: function(id, toggle, extend) { backend.selectFileExtended(id, toggle, extend); }
@@ -607,6 +638,7 @@ ApplicationWindow {
                     ActionButton {
                         id: excludeSelectedButton
                         objectName: "excludeSelectedButton"
+                        flat: true
                         text: window.compactHeight ? "Remove" : "Remove from batch"
                         Accessible.name: "Remove selected files from the batch"
                         enabled: window.interactionEnabled && backend.selectedFileIds.length > 0
@@ -619,11 +651,13 @@ ApplicationWindow {
         RowLayout {
             spacing: metrics.controlSpacing
             Layout.fillWidth: true
+            Layout.minimumHeight: metrics.controlMinimumHeight
             Label {
                 objectName: "summaryCountsLabel"
-                Layout.fillWidth: true
+                Layout.maximumWidth: window.width * (messages.visible || backend.busy ? 0.42 : 1)
                 Layout.minimumWidth: 0
                 text: backend.summary
+                color: theme.secondary
                 elide: Text.ElideRight
                 ToolTip.visible: summaryHover.hovered
                 ToolTip.text: text
@@ -631,12 +665,35 @@ ApplicationWindow {
             }
 
             ToolButton {
+                id: messages
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                visible: !backend.busy && (backend.reviewMessage.length > 0 || backend.scanHasWarnings)
+                checkable: true
+                text: backend.reviewMessage || backend.scanSummary
+                Accessible.name: (checked ? "Hide details: " : "Show details: ") + text
+                ToolTip.visible: hovered
+                ToolTip.text: text
+                contentItem: Label {
+                    text: (messages.checked ? "Hide details" : "Details") + "  ·  " + messages.text
+                    textFormat: Text.PlainText
+                    verticalAlignment: Text.AlignVCenter
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+                }
+                readonly property bool needsAttention: backend.scanHasWarnings || backend.progressFailed
+                onNeedsAttentionChanged: checked = needsAttention
+                onTextChanged: checked = needsAttention
+            }
+            Item { Layout.fillWidth: true; visible: !messages.visible }
+
+            ToolButton {
                 id: progressButton
                 objectName: "operationStageButton"
                 Layout.preferredWidth: Math.min(180, implicitWidth)
                 Layout.minimumWidth: 40
                 Layout.maximumWidth: 180
-                text: backend.busy ? backend.progressStage : (enabled ? "Progress details…" : "Idle")
+                text: backend.busy ? backend.progressStage : (enabled ? "Progress details…" : "")
                 enabled: backend.busy || backend.progressLog.length > 0
                 Accessible.name: "Progress details: " + backend.progressStage
                 ToolTip.visible: hovered && enabled
@@ -661,17 +718,10 @@ ApplicationWindow {
             ActionButton {
                 objectName: "cancelButton"
                 text: backend.cancelling ? "Cancelling…" : "Cancel operation"
-                visible: backend.busy || !window.compactHeight
+                visible: backend.busy
                 enabled: backend.busy && !backend.cancelling
                 onClicked: backend.cancelScan()
             }
-        }
-
-        Label {
-            Layout.fillWidth: true
-            visible: backend.libraryLoaded && !window.compactHeight
-            text: "Review & Apply lets you check the changes before writing."
-            wrapMode: Text.WordWrap
         }
 
         AppScrollView {
@@ -679,13 +729,11 @@ ApplicationWindow {
             Layout.minimumHeight: implicitHeight
             Layout.preferredHeight: implicitHeight
             Layout.maximumHeight: implicitHeight
-            // At the minimum window height, keep one complete diagnostic line
-            // and its editor padding. The remaining text stays scrollable and
-            // copyable while the file table retains a row above its scrollbar.
-            implicitHeight: window.compactHeight
-                ? Math.max(32, Math.ceil(statusMetrics.height) + statusText.topPadding + statusText.bottomPadding + 2)
-                : 60
-            visible: backend.libraryLoaded || backend.status.length > 0
+            // Keep routine updates on the same line as the counts. Users can
+            // expand and copy the full message without opening a new window.
+            implicitHeight: Math.ceil(statusMetrics.height) * (window.compactHeight ? 1 : 2)
+                + statusText.topPadding + statusText.bottomPadding + 2
+            visible: messages.visible && messages.checked
             clip: true
             contentWidth: availableWidth
             FontMetrics {
@@ -696,7 +744,8 @@ ApplicationWindow {
             TextArea {
                 id: statusText
                 objectName: "statusText"
-                text: backend.status || backend.scanSummary
+                text: messages.text + (backend.scanHasWarnings ? "\n" + backend.scanDetails : "")
+                textFormat: TextEdit.PlainText
                 readOnly: true
                 selectByMouse: true
                 wrapMode: TextEdit.WrapAnywhere
@@ -722,13 +771,14 @@ ApplicationWindow {
             ActionButton {
                 objectName: "applyResultsButton"
                 text: "Apply results…"
-                visible: backend.applyUi.hasResults || !window.compactHeight
+                visible: backend.applyUi.hasResults
                 enabled: backend.applyUi.hasResults
                 onClicked: backend.applyUi.showResults()
             }
 
             ActionButton {
                 objectName: "applySelectedButton"
+                highlighted: true
                 text: "Review && Apply…"
                 Accessible.name: "Review & Apply"
                 enabled: window.interactionEnabled && backend.applyUi.canApply

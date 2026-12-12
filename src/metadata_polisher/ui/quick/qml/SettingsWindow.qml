@@ -50,6 +50,35 @@ ApplicationWindow {
         wrapMode: Text.WordWrap
     }
 
+    // Keep long test results and save errors copyable without pushing actions
+    // below the viewport. Short messages take only their natural text height.
+    component SettingsMessage: AppScrollView {
+        id: panel
+
+        required property string message
+        required property int heightLimit
+        visible: message.length > 0
+        Layout.fillWidth: true
+        Layout.preferredHeight: Math.min(heightLimit, messageText.implicitHeight)
+        Layout.maximumHeight: heightLimit
+        contentWidth: availableWidth
+        rightPadding: effectiveScrollBarWidth
+        clip: true
+
+        TextArea {
+            id: messageText
+            text: panel.message
+            readOnly: true
+            selectByMouse: true
+            leftPadding: metrics.controlHorizontalPadding
+            rightPadding: metrics.controlHorizontalPadding
+            topPadding: metrics.controlVerticalPadding
+            bottomPadding: metrics.controlVerticalPadding
+            wrapMode: TextEdit.Wrap
+            textFormat: TextEdit.PlainText
+        }
+    }
+
     // Numeric/select controls keep their native editing behaviour. This shared
     // field message gives them the same bounded diagnostic as text inputs.
     component SettingsFieldError: AppScrollView {
@@ -496,26 +525,9 @@ ApplicationWindow {
                         }
                     }
 
-                    AppScrollView {
-                        visible: settings.testStatus.length > 0
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: Math.min(90, testResult.implicitHeight)
-                        contentWidth: availableWidth
-                        rightPadding: effectiveScrollBarWidth
-                        clip: true
-
-                        TextArea {
-                            id: testResult
-                            text: settings.testStatus
-                            readOnly: true
-                            selectByMouse: true
-                            leftPadding: metrics.controlHorizontalPadding
-                            rightPadding: metrics.controlHorizontalPadding
-                            topPadding: metrics.controlVerticalPadding
-                            bottomPadding: metrics.controlVerticalPadding
-                            wrapMode: TextEdit.Wrap
-                            textFormat: TextEdit.PlainText
-                        }
+                    SettingsMessage {
+                        message: settings.testStatus
+                        heightLimit: 90
                     }
 
                     ProgressBar {
@@ -945,28 +957,9 @@ ApplicationWindow {
             }
         }
 
-        // Diagnostics remain bounded and copyable; actions never move inside
-        // this scrolling region when an error contains a long filesystem path.
-        AppScrollView {
-            visible: settings.error.length > 0
-            Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(72, errorText.implicitHeight)
-            contentWidth: availableWidth
-            rightPadding: effectiveScrollBarWidth
-            clip: true
-
-            TextArea {
-                id: errorText
-                text: settings.error
-                readOnly: true
-                selectByMouse: true
-                leftPadding: metrics.controlHorizontalPadding
-                rightPadding: metrics.controlHorizontalPadding
-                topPadding: metrics.controlVerticalPadding
-                bottomPadding: metrics.controlVerticalPadding
-                wrapMode: TextEdit.Wrap
-                textFormat: TextEdit.PlainText
-            }
+        SettingsMessage {
+            message: settings.error
+            heightLimit: 72
         }
 
         RowLayout {
@@ -979,6 +972,7 @@ ApplicationWindow {
 
             ActionButton {
                 objectName: "saveSettingsButton"
+                highlighted: true
                 text: "Save"
                 enabled: !settings.testRunning
                 onClicked: root.saveSettings()

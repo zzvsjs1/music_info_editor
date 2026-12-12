@@ -22,7 +22,7 @@ from metadata_polisher.infrastructure.settings import RenameSettings
 from metadata_polisher.infrastructure.transaction import FileApplyResult
 from metadata_polisher.session.review_editing import apply_field_decision
 from metadata_polisher.session.state import finish_operation
-from metadata_polisher.ui.quick.apply import QuickApply
+from metadata_polisher.ui.quick.apply import QuickApply, preview_batch
 from metadata_polisher.ui.quick.backend import QuickBackend
 from tests.ui.helpers import changed_local_session
 from tests.ui.test_quick_lookup import LookupHost, complete
@@ -39,6 +39,9 @@ class ApplyHost(LookupHost):
 
     def _scope_ids(self):
         return self._selected
+
+    def included_batch(self):
+        return preview_batch(self.session_state, self._included, self.app_settings)
 
     def set_included_file_ids(self, ids):
         self._included = frozenset(ids)
@@ -133,12 +136,43 @@ def competing_renames(qapp):
 
 def test_summary_only_reserves_the_included_rename_destinations(competing_renames):
     host, facade, ids = competing_renames
+    assert facade.canApply
     assert facade.beginApply()
     assert not facade.summaryCanApply
     facade.cancelApply()
     host.set_included_file_ids(frozenset(ids[:1]))
     assert facade.beginApply()
     assert facade.summaryCanApply
+
+
+def test_unchanged_inclusion_disables_apply_and_explains_why(apply_ui):
+    host, facade, _service = apply_ui
+    first = host.session_state.groups[0].group.files[0]
+    host.set_included_file_ids(frozenset({first.file_id}))
+    host.set_state(apply_field_decision(
+        host.session_state, "album", first.file_id, MetadataField.TITLE,
+        FieldDecisionKind.KEEP_EXISTING, host.app_settings.rename,
+    ))
+
+    # Another file has real edits outside this batch. They must not enable it.
+    assert not facade.canApply
+    assert "no changes" in facade.guidance.lower()
+    assert not facade.beginApply() and not facade.summaryVisible
+    assert not host.executor.pending
+
+
+def test_removing_last_rename_retains_inclusion_without_opening_empty_summary(competing_renames):
+    host, facade, ids = competing_renames
+    host._selected = ids[:1]
+    host.set_included_file_ids(frozenset(ids[:1]))
+    assert facade.beginRename()
+    facade.setRenameIncluded(ids[0], False)
+
+    assert facade.renameCanAccept and facade.renameRemovesOnly
+    assert facade.acceptRename()
+    assert host._included == {ids[0]}
+    assert not facade.summaryVisible and not facade.canApply
+    assert not host.executor.pending
 
 
 def test_saved_backup_folder_inside_new_library_blocks_confirmation(apply_ui):

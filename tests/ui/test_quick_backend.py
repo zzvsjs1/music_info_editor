@@ -10,6 +10,7 @@ from PySide6.QtCore import Qt
 
 from metadata_polisher.domain.metadata import FieldReadState, MetadataField
 from metadata_polisher.execution.cancellation import OperationCancelledError
+from metadata_polisher.execution.events import FileStageChanged, FileTransactionStage, OperationProgress
 from metadata_polisher.session.state import GroupSelection, SessionState
 from tests.ui.helpers import ControlledExecutor, make_group
 
@@ -129,6 +130,9 @@ def test_scan_is_read_only_and_clears_old_choices_only_on_success(backend, qtbot
 
     backend.selectFile("first", False)
     backend.setIncluded("first", True)
+    backend.setReviewScope("library")
+    backend.selectField("composers")
+    backend.openReview()
     assert not backend.scan(str(tmp_path), False)
     assert not backend.busy
     assert backend.scan(str(tmp_path), True)
@@ -145,6 +149,12 @@ def test_scan_is_read_only_and_clears_old_choices_only_on_success(backend, qtbot
     assert backend.status == "Scanned 1 file in 1 album"
     assert backend.includedFileIds == []
     assert backend.selectedFileIds == []
+    assert backend.reviewScope == "selected"
+    assert backend.scopeFileIds == []
+    assert backend.selectedFields == []
+    assert not backend.canEdit
+    backend.selectAllFiles()
+    assert not backend.canEdit
     assert (hashlib.sha256(source.read_bytes()).hexdigest(), source.stat().st_mtime_ns) == before
 
 
@@ -161,6 +171,8 @@ def test_cancelled_scan_keeps_the_previous_session(backend, qtbot, tmp_path):
     original_groups = backend.session_state.groups
     backend.selectFile("first", False)
     backend.setIncluded("second", True)
+    backend.setReviewScope("library")
+    backend.selectField("composers")
     assert backend.scan(str(tmp_path), True)
     backend.cancelScan()
     backend.executor.run_next()
@@ -168,7 +180,80 @@ def test_cancelled_scan_keeps_the_previous_session(backend, qtbot, tmp_path):
     assert backend.session_state.groups == original_groups
     assert backend.includedFileIds == ["second"]
     assert backend.selectedFileIds == ["first"]
+    assert backend.reviewScope == "library"
+    assert backend.selectedFields == ["composers"]
     assert "cancel" in backend.status.lower()
+
+
+def test_status_and_worker_events_notify_their_bindings_without_refreshing_the_library(backend, qtbot, tmp_path):
+    assert backend.scan(str(tmp_path), False)
+    operation = backend.session_state.active_operation
+    refreshes = []
+    updates = []
+    backend.changed.connect(lambda: refreshes.append(backend.busy))
+
+    # Follow each property's actual Qt notification, just as a QML binding does.
+    def observe(name):
+        meta = backend.metaObject()
+        signal = meta.property(meta.indexOfProperty(name)).notifySignal()
+        getattr(backend, bytes(signal.name()).decode()).connect(lambda: updates.append((name, backend.property(name))))
+
+    for name in ("status", "reviewMessage", "progress", "progressCount", "progressLog"):
+        observe(name)
+
+    backend.set_status("Waiting for files")
+    assert ("status", "Waiting for files") in updates
+    assert ("reviewMessage", "Waiting for files") in updates
+    assert not refreshes
+
+    backend.bridge.operation_event.emit(OperationProgress(operation.operation_id, "reading", 1, 2))
+    assert ("status", "Reading") in updates
+    assert ("progress", 0.5) in updates
+    assert ("progressCount", "1 / 2 in this stage") in updates
+    assert ("progressLog", "reading") in updates
+    assert not refreshes
+
+    backend.bridge.operation_event.emit(
+        FileStageChanged(operation.operation_id, "first", tmp_path / "first.wav", FileTransactionStage.WRITING_METADATA)
+    )
+    assert ("status", "Writing metadata") in updates
+    assert ("reviewMessage", "Writing metadata") in updates
+    assert not refreshes
+
+    backend.executor.run_next()
+    qtbot.waitUntil(lambda: not backend.busy)
+    assert refreshes[-1] is False
+    assert ("progress", -1.0) in updates
+    assert ("status", backend.status) in updates
+
+
+def test_single_review_target_identifies_its_directory_without_changing_the_filename(backend):
+    backend.selectFile("first", False)
+    assert backend.reviewTargetLabel == "album/first.flac"
+    assert backend.currentFilename == "first.flac"
+
+
+def test_review_scope_and_write_summary_reuse_the_same_snapshot_until_inputs_change(backend):
+    backend.selectAllFiles()
+    backend.selectField("title")
+    backend.reviewAction("clear")
+    backend.setIncluded("first", True)
+    ids = backend._scope_ids()
+    summary = backend.included_batch().summary
+    assert summary.write_file_count == 1
+    backend.files.sortByColumn(2, True)
+    assert backend.selectedFileIds == ["second", "first"]
+    assert backend.scopeFileIds == ["first", "second"]
+    assert backend._scope_ids() is ids
+    assert backend.included_batch().summary is summary
+
+    backend.setReviewScope("included")
+    assert backend.scopeFileIds == ["first"]
+    backend.setIncluded("second", True)
+    assert backend.scopeFileIds == ["first", "second"]
+    assert backend.included_batch().summary.write_file_count == 2
+    backend.undo()
+    assert not backend.hasChangesToApply
 
 
 def test_failed_and_late_completions_do_not_replace_the_session(backend, qtbot, tmp_path):

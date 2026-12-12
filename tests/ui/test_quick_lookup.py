@@ -319,6 +319,27 @@ def test_connection_test_uses_explicit_injected_service_without_live_runtime(loo
     assert facade.connection_service(ProvidersSettings("vgmdb")) is facade._service
 
 
+def test_find_all_availability_stops_after_first_eligible_album(lookup, monkeypatch):
+    from metadata_polisher.session import lookup_editing
+
+    host, facade, _ = lookup
+    first, = host.session_state.groups
+    files = (make_media_file("02.flac", title="Two"),)
+    second = replace(first, group=replace(first.group, group_id="second", files=files))
+    host.set_state(replace(host.session_state, groups=(first, second)))
+    original = lookup_editing.build_release_search_query
+    queried = []
+
+    def build(group):
+        queried.append(group.group_id)
+        return original(group)
+
+    monkeypatch.setattr(lookup_editing, "build_release_search_query", build)
+    assert facade.canFindAll
+    assert queried == [first.group.group_id]
+    assert facade._incomplete_groups() == (first.group.group_id, "second")
+
+
 def test_find_all_requires_an_idle_searchable_incomplete_group(lookup):
     from metadata_polisher.session.state import OperationKind, mark_groups_requires_rescan
 

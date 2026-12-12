@@ -10,7 +10,13 @@ from PySide6.QtQuick import QQuickItem, QQuickWindow
 from PySide6.QtTest import QTest
 
 from metadata_polisher.application.lookup import LookupService
-from metadata_polisher.infrastructure.settings import AppSettings, UiSettings, load_settings, save_settings
+from metadata_polisher.infrastructure.settings import (
+    AppSettings,
+    ProvidersSettings,
+    UiSettings,
+    load_settings,
+    save_settings,
+)
 from metadata_polisher.providers.base import RequestContext
 from metadata_polisher.providers.coordinator import ProviderCoordinator
 from metadata_polisher.session.state import GroupSelection, GroupState, SessionState
@@ -223,6 +229,99 @@ def test_candidate_resize_persists_without_retargeting_the_selected_medium(qtbot
         assert backend.session_state.groups[0].selected_release.identity == tuple(json.loads(initial))
 
 
+@pytest.mark.parametrize("change", ["search", "provider", "offline"])
+def test_unavailable_candidate_keeps_evidence_but_blocks_choice_in_place(qtbot, change):
+    settings = AppSettings(providers=ProvidersSettings("vgmdb"))
+    with lookup_scene(qtbot, settings=settings) as (root, backend):
+        lookup = backend.lookupUi
+        lookup.showCandidates()
+        window = activate(root, "quickCandidateWindow")
+        lookup.selectCandidate(lookup.candidates[0]["key"])
+        choose = window.findChild(QQuickItem, "quickChooseCandidate")
+        notice = window.findChild(QQuickItem, "candidateSelectionNotice")
+        assert choose.isEnabled() and not notice.isVisible()
+
+        if change == "search":
+            assert lookup.beginSearch()
+            assert lookup.commitSearch("Another title", "", 0)
+            assert not lookup.canChoose
+        else:
+            assert backend.settingsUi.open()
+            backend.settingsUi.setField("providerId", "musicbrainz_direct" if change == "provider" else None)
+            assert backend.settingsUi.save()
+
+        window = activate(root, "quickCandidateWindow")
+        assert not choose.isEnabled()
+        assert notice.isVisible()
+        assert ("Find Metadata" if change == "search" else "Settings") in notice.property("text")
+        table = window.findChild(QQuickItem, "quickCandidateTable")
+        table.forceActiveFocus()
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        assert lookup.candidateVisible and not lookup.chooseCandidate()
+        assert not backend.executor.pending and not lookup.contactVisible
+
+        why = text_item(window, "Why?")
+        assert why.isEnabled()
+        point = why.mapToScene(QPointF(why.width() / 2, why.height() / 2)).toPoint()
+        QTest.mouseClick(window, Qt.MouseButton.LeftButton, pos=point)
+        qtbot.waitUntil(lambda: lookup.whyVisible)
+        assert lookup.whyRows
+        lookup.closeWhy()
+
+        if change != "search":
+            assert backend.settingsUi.open()
+            backend.settingsUi.setField("providerId", "vgmdb")
+            assert backend.settingsUi.save()
+            assert choose.isEnabled() and not notice.isVisible()
+
+
+@pytest.mark.parametrize("accept", [True, False])
+def test_settings_test_reports_contact_outcome_without_sending_a_request(qtbot, monkeypatch, accept):
+    monkeypatch.delenv("METADATA_POLISHER_MUSICBRAINZ_CONTACT", raising=False)
+    with lookup_scene(qtbot) as (root, backend):
+        settings = backend.settingsUi
+        lookup = backend.lookupUi
+        assert settings.open()
+        window = activate(root, "settingsWindow")
+        window.findChild(QQuickItem, "settingsTabs").setProperty("currentIndex", 1)
+        assert not settings.testProvider()
+        assert lookup.contactVisible
+        previous = settings.testStatus
+        assert previous
+
+        if accept:
+            assert not lookup.setContact("invalid")
+            assert lookup.contactVisible and settings.testStatus == previous
+            assert lookup.setContact("review@example.org")
+        else:
+            lookup.cancelContact()
+
+        assert not lookup.contactVisible and not settings.testRunning
+        assert not backend.executor.pending
+        assert settings.testStatus != previous
+        assert ("again" if accept else "no request") in settings.testStatus.lower()
+        assert "review@example.org" not in settings.testStatus
+        message = text_item(window, settings.testStatus)
+        assert message.property("readOnly") and message.property("selectByMouse")
+        assert settings.reject()
+        assert settings.open()
+        assert not settings.testStatus
+
+
+def test_settings_cancel_retires_its_pending_contact_prompt(qtbot, monkeypatch):
+    monkeypatch.delenv("METADATA_POLISHER_MUSICBRAINZ_CONTACT", raising=False)
+    with lookup_scene(qtbot) as (_root, backend):
+        settings = backend.settingsUi
+        lookup = backend.lookupUi
+        assert settings.open()
+        assert not settings.testProvider() and lookup.contactVisible
+        assert settings.reject()
+        assert not settings.opened and not lookup.contactVisible
+        assert not backend.executor.pending
+        assert settings.open()
+        assert settings.testEnabled and not settings.testStatus
+
+
 def test_candidate_details_identify_similar_releases_before_choosing(qtbot):
     group = make_group(make_media_file("01.flac", title="Opening"))
     releases = tuple(
@@ -302,6 +401,28 @@ def test_hidden_candidate_columns_can_be_restored_from_the_blank_header(qtbot):
 
         assert 0 not in backend.layoutUi.hiddenColumns("CandidateDialog/candidateTable", list(range(8)))
         assert text_item(window, "Engine").width() > 0
+
+
+def test_mapping_identifies_same_named_files_in_different_library_folders(qtbot):
+    state = partial_session()
+    group = state.groups[0]
+    first = group.group.files[0]
+    second = replace(first, path=state.root / "Second" / "01.flac", file_id="mapping-second")
+    mapping = replace(group.automatic_track_mapping, unmatched_local_file_ids=(first.file_id, second.file_id))
+    group = replace(group, group=replace(group.group, files=(first, second)), automatic_track_mapping=mapping)
+
+    with lookup_scene(qtbot, state=replace(state, groups=(group,))) as (root, backend):
+        lookup = backend.lookupUi
+        assert lookup.beginMapping()
+        window = activate(root, "quickMappingWindow")
+        table = window.findChild(QQuickItem, "quickMappingTable")
+        assert {row["id"]: row["file"] for row in lookup.mappingRows} == {
+            first.file_id: "Album/01.flac", second.file_id: "Second/01.flac",
+        }
+        table.setProperty("currentId", second.file_id)
+        assert "Second/01.flac" in table.property("details")
+        assert lookup.assignTrack(second.file_id, 0)
+        assert {row["id"]: row["track"] for row in lookup.mappingRows} == {first.file_id: -1, second.file_id: 0}
 
 
 def test_mapping_has_separate_assignment_and_evidence_columns_and_cancel_discards_draft(qtbot):

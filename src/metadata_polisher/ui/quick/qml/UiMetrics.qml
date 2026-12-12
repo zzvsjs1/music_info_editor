@@ -32,6 +32,7 @@ QtObject {
     readonly property int mainHeight: 820
     readonly property int mainCompactHeight: 650
     readonly property int albumPaneWidth: 300
+    readonly property int trackRowHeight: 46
     readonly property int reviewWidth: 1080
     readonly property int reviewHeight: 760
 
@@ -44,8 +45,9 @@ QtObject {
 
     // Stable column order follows the shared Python models. Default widths are
     // adjusted by each table's font metrics before applying saved user widths.
-    readonly property var albumColumns: [190, 100]
-    readonly property var fileColumns: [56, 100, 260, 65, 65, 240, 160, 160, 70, 65, 90, 100]
+    readonly property var albumColumns: [158, 110]
+    readonly property var hiddenAlbumColumns: [1]
+    readonly property var fileColumns: [62, 116, 154, 69, 62, 208, 160, 160, 70, 65, 90, 100]
     readonly property var hiddenFileColumns: [6, 7, 10, 11]
     readonly property var reviewColumns: [100, 108, 180, 180, 180, 180]
     readonly property var hiddenReviewColumns: [5]

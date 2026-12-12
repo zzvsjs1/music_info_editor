@@ -7,7 +7,10 @@ ApplicationWindow {
     id: reviewWindow
 
     required property QtObject backend
-    readonly property bool interactionEnabled: !backend.busy && !backend.editing
+    // Qt can mark both a parent window and its transient review active.
+    // Only the one with keyboard focus should register their shared shortcuts.
+    readonly property bool ownsShortcuts: visible && activeFocusItem !== null
+    readonly property bool interactionEnabled: visible && !backend.busy && !backend.editing
                                                && !backend.confirmationVisible && !fullValueDialog.visible
     readonly property bool multiple: backend.scopeFileIds.length > 1 || backend.selectedFields.length > 1
     readonly property bool scanFailed: backend.progressFailed && backend.progressKind === "scan"
@@ -15,7 +18,9 @@ ApplicationWindow {
     property int retainedWidth: metrics.reviewWidth
     property int retainedHeight: metrics.reviewHeight
     property string filenameContext: ""
-    property string diagnosticContext: ""
+    readonly property string diagnosticContext: backend.scanSummary + backend.scanDetails
+        + (scanFailed ? backend.status : "")
+    onDiagnosticContextChanged: diagnosticsToggle.checked = backend.scanHasWarnings || scanFailed
     signal helpRequested()
 
     UiMetrics {
@@ -30,7 +35,8 @@ ApplicationWindow {
     minimumHeight: 360
     modality: Qt.NonModal
     visible: backend.reviewVisible
-    color: palette.window
+    color: theme.surface
+    AppTheme { id: theme; target: reviewWindow }
 
     Component.onCompleted: {
         // Apply screen bounds once. A live Screen binding would reset a user's
@@ -102,6 +108,10 @@ ApplicationWindow {
         target: backend
 
         function onChanged() {
+            // Filename validation checks reservations across the library.
+            // Defer that work until a review is actually requested.
+            if (!backend.reviewVisible) return;
+
             // Reset disclosures when their subject changes, while retaining a
             // user's expansion choice during ordinary edits of the same file.
             const filenames = JSON.stringify(backend.scopeFileIds) + backend.hasFilenameSuggestion
@@ -111,50 +121,42 @@ ApplicationWindow {
                 reviewWindow.filenameContext = filenames;
                 filenameToggle.checked = backend.hasFilenameSuggestion || backend.filenameNeedsAttention;
             }
-
-            const diagnostics = backend.scanSummary + backend.scanDetails
-                                + (reviewWindow.scanFailed ? backend.status : "");
-
-            if (diagnostics !== reviewWindow.diagnosticContext) {
-                reviewWindow.diagnosticContext = diagnostics;
-                diagnosticsToggle.checked = backend.scanHasWarnings || reviewWindow.scanFailed;
-            }
         }
     }
 
     Shortcut {
         sequence: "Escape"
-        enabled: reviewWindow.visible && reviewWindow.active && !backend.editing && !fullValueDialog.visible
+        enabled: reviewWindow.ownsShortcuts && !backend.editing && !fullValueDialog.visible
         onActivated: backend.closeReview()
     }
 
     Shortcut {
         sequence: "F1"
-        enabled: reviewWindow.active && !backend.editing
+        enabled: reviewWindow.ownsShortcuts && !backend.editing
         onActivated: reviewWindow.helpRequested()
     }
 
     Shortcut {
         sequences: [StandardKey.Undo]
-        enabled: reviewWindow.active && reviewWindow.interactionEnabled && backend.canUndo
+        enabled: reviewWindow.ownsShortcuts && reviewWindow.interactionEnabled && backend.canUndo
         onActivated: backend.undo()
     }
 
     Shortcut {
         sequences: ["Ctrl+Return", "Ctrl+Enter"]
-        enabled: reviewWindow.active && reviewWindow.interactionEnabled && backend.applyUi.canApply && backend.hasChangesToApply
+        enabled: reviewWindow.ownsShortcuts && reviewWindow.interactionEnabled && backend.applyUi.canApply
         onActivated: backend.applyUi.beginApply()
     }
 
     Shortcut {
         sequence: "Alt+Left"
-        enabled: reviewWindow.active && reviewWindow.interactionEnabled && backend.canNavigate
+        enabled: reviewWindow.ownsShortcuts && reviewWindow.interactionEnabled && backend.canNavigate
         onActivated: backend.moveFile(-1)
     }
 
     Shortcut {
         sequence: "Alt+Right"
-        enabled: reviewWindow.active && reviewWindow.interactionEnabled && backend.canNavigate
+        enabled: reviewWindow.ownsShortcuts && reviewWindow.interactionEnabled && backend.canNavigate
         onActivated: backend.moveFile(1)
     }
 
@@ -213,6 +215,7 @@ ApplicationWindow {
 
         Label {
             objectName: "reviewTargetLabel"
+            font.pixelSize: reviewWindow.font.pixelSize + 3
             Layout.fillWidth: true
             text: backend.reviewTargetLabel || "Select files to review their metadata."
             textFormat: Text.PlainText
@@ -263,7 +266,7 @@ ApplicationWindow {
                                   + (reviewTable.compactColumns ? " · Final values first" : "")
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
-                            color: palette.placeholderText
+                            color: theme.secondary
                         }
                     }
                     ColumnLayout {
@@ -280,7 +283,7 @@ ApplicationWindow {
                         Label {
                             id: safeExplanation
                             text: "Only confident, non-conflicting additions."
-                            color: palette.placeholderText
+                            color: theme.secondary
                         }
                     }
                 }
@@ -301,7 +304,10 @@ ApplicationWindow {
                     currentRow: backend.currentFieldRow
                     columnWidths: scaledWidths(metrics.reviewColumns)
                     columnOrder: compactColumns ? [0, 4, 1, 2, 3, 5] : [0, 2, 3, 4, 1, 5]
-                    stretchColumns: [2, 3, 4]
+                    inactiveColumns: backend.review.hasProposals ? [] : [3]
+                    leadingColumns: compactColumns ? [0, 4, 1] : []
+                    leadingValueColumn: 4
+                    stretchColumns: columnWidths[4] > scaledWidths(metrics.reviewColumns)[4] ? [2, 3] : [2, 3, 4]
                     hiddenColumns: metrics.hiddenReviewColumns
                     protectedColumn: 0
                     emptyText: "Select one or more files to inspect their metadata."
@@ -439,17 +445,18 @@ ApplicationWindow {
                 RowLayout {
                     spacing: metrics.controlSpacing
                     Layout.fillWidth: true
-                    ToolButton {
+                    ActionButton {
                         id: filenameToggle
+                        flat: true
                         objectName: "filenameSectionButton"
                         text: checked ? "Hide filename review" : "Show filename review"
                         checkable: true
-                        checked: backend.hasFilenameSuggestion || backend.filenameNeedsAttention
+                        checked: backend.reviewVisible && (backend.hasFilenameSuggestion || backend.filenameNeedsAttention)
                         Accessible.name: (checked ? "Collapse" : "Expand") + " filename review"
                     }
                     Label {
                         Layout.fillWidth: true
-                        text: backend.filenameSummary
+                        text: reviewWindow.visible ? backend.filenameSummary : ""
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
                         ToolTip.visible: filenameSummaryHover.hovered
@@ -465,8 +472,8 @@ ApplicationWindow {
                     spacing: metrics.spacingSmall
 
                     Repeater {
-                        model: ["Current: " + (backend.currentFilename || "No files selected"),
-                                "Proposed: " + (backend.proposedFilename || "No suggestion")]
+                        model: reviewWindow.visible ? ["Current: " + (backend.currentFilename || "No files selected"),
+                                "Proposed: " + (backend.proposedFilename || "No suggestion")] : []
                         delegate: Label {
                             required property string modelData
                             Layout.fillWidth: true
@@ -484,13 +491,13 @@ ApplicationWindow {
                         spacing: metrics.controlSpacing
                         ActionButton {
                             objectName: "keepFilenameButton"
-                            text: "Keep current"
+                            text: "Keep filename"
                             enabled: reviewWindow.interactionEnabled && backend.canKeepFilename
                             onClicked: backend.renameAction(false)
                         }
                         ActionButton {
                             objectName: "applyRenameButton"
-                            text: "Use proposed"
+                            text: "Use proposed filename"
                             enabled: reviewWindow.interactionEnabled && backend.canRename
                             onClicked: backend.renameAction(true)
                         }
@@ -517,7 +524,7 @@ ApplicationWindow {
                     }
                     Label {
                         Layout.fillWidth: true
-                        text: backend.renameValidation
+                        text: reviewWindow.visible ? backend.renameValidation : ""
                         visible: text.length > 0
                         textFormat: Text.PlainText
                         wrapMode: Text.WrapAnywhere
@@ -527,8 +534,9 @@ ApplicationWindow {
                 RowLayout {
                     spacing: metrics.controlSpacing
                     Layout.fillWidth: true
-                    ToolButton {
+                    ActionButton {
                         id: diagnosticsToggle
+                        flat: true
                         objectName: "scanDetailsButton"
                         text: checked ? "Hide scan details" : "Show scan details"
                         checkable: true
@@ -614,7 +622,7 @@ ApplicationWindow {
                     text: "Review && Apply…"
                     Accessible.name: "Review & Apply"
                     highlighted: true
-                    enabled: reviewWindow.interactionEnabled && backend.applyUi.canApply && backend.hasChangesToApply
+                    enabled: reviewWindow.interactionEnabled && backend.applyUi.canApply
                     ToolTip.visible: hovered
                     ToolTip.text: "Inspect the changes before the final write confirmation (Ctrl+Enter)."
                     onClicked: backend.applyUi.beginApply()

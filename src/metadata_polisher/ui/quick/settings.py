@@ -3,7 +3,7 @@
 from dataclasses import replace
 from typing import TYPE_CHECKING, cast
 
-from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QObject, Qt, QUrl, Signal, Slot
 
 from metadata_polisher.application.provider_connection import ProviderConnectionResult, test_provider_connection
 from metadata_polisher.execution.cancellation import CancellationToken
@@ -50,7 +50,8 @@ Double-click its Final value or press F2 to edit it.</li>
 Edit applies your entry to all highlighted fields in the review scope.</li>
 <li>Clear removes the selected fields. Accept safe suggestions only fills
 missing values with an unambiguous, high-confidence supported suggestion.</li>
-<li>Review filename suggestions separately. Use Add selected files for the
+<li>Review filename suggestions separately with Keep filename or Use proposed filename.
+Use Add selected files for the
 files you want to change, then Review &amp; Apply and inspect the final summary.</li>
 </ol>
 <p><b>Choose Apply changes in the final confirmation to write the files.</b>
@@ -62,7 +63,9 @@ Check the file and field counts before a batch action.</p>
 <p>Batch full-value details show each file's existing, proposed and final values
 with proposal sources. The final Apply summary identifies files by relative path;
 select a row to inspect its actual before-and-after changes. Open filename previews
-follow the current review and refresh as decisions change.</p>
+follow the current review and refresh as decisions change. The Proposed column
+appears when the review contains suggestions. Quoted lists keep separate tag
+values distinct from a single value containing punctuation.</p>
 <h3>Table order</h3>
 <p>Click an album, file or secondary-table header to sort; click again to
 reverse direction. Files start in Disc, Track, then File order, using numeric
@@ -86,6 +89,9 @@ Ctrl+L: find metadata for selected albums<br>Ctrl+Enter: Review &amp; Apply<br>
 Escape: close the current review/dialogue<br>F1: open this help</p>
 <p>Use Settings to select a provider or local editing only. “Use Settings”
 inherits your language preference; Auto is an explicit automatic choice.</p>
+<p>If MusicBrainz asks for contact details during a connection test, enter them
+and click Test selected provider again. In the candidate window, Why? lets you
+inspect a match even when you can no longer choose it.</p>
 """
 
 
@@ -110,6 +116,7 @@ class QuickSettings(QObject):
         self._error = ""
         self._field_errors: dict[str, str] = {}
         self._test_status = ""
+        self._waiting_for_contact = False
         self._test_operation: str | None = None
         self._test_provider: str | None = None
         self._load_draft(self._original)
@@ -174,7 +181,7 @@ class QuickSettings(QObject):
     testRunning = Property(bool, lambda self: self._test_operation is not None, notify=changed)
     testEnabled = Property(
         bool,
-        lambda self: self._test_operation is None and self._draft.provider_id in {"musicbrainz_direct", "vgmdb"},
+        lambda self: self._can_change() and self._draft.provider_id in {"musicbrainz_direct", "vgmdb"},
         notify=changed,
     )
 
@@ -214,7 +221,7 @@ class QuickSettings(QObject):
         return True
 
     def _can_change(self) -> bool:
-        return self._opened and self._test_operation is None
+        return self._opened and self._test_operation is None and not self._waiting_for_contact
 
     @Slot(str, "QVariant")
     def setField(self, name: str, value: object) -> None:
@@ -431,6 +438,9 @@ class QuickSettings(QObject):
             self.cancelTest()
             return False
 
+        if self._waiting_for_contact:
+            self._lookup().cancelContact()
+
         self._close()
         return True
 
@@ -477,7 +487,8 @@ class QuickSettings(QObject):
         try:
             network = self._network()
             validate_network_settings(network)
-            service = self._lookup().connection_service(
+            lookup = self._lookup()
+            service = lookup.connection_service(
                 ProvidersSettings(selected),
                 network=network,
                 credentials=credentials,
@@ -488,6 +499,12 @@ class QuickSettings(QObject):
             return False
 
         if service is None:
+            # Only a test that opened the prompt owns this receipt. A later
+            # library lookup must never overwrite a previous Settings result.
+            if lookup.contactVisible:
+                self._waiting_for_contact = True
+                lookup.contact_finished.connect(self._contact_finished, Qt.ConnectionType.SingleShotConnection)
+
             self._test_status = str(self._host.status) or "The provider test was not started."
             self.changed.emit()
             return False
@@ -515,6 +532,12 @@ class QuickSettings(QObject):
             self._finish_test(operation_id, "The provider test could not be started.")
 
         return started
+
+    @Slot(str)
+    def _contact_finished(self, message: str) -> None:
+        self._waiting_for_contact = False
+        self._test_status = message
+        self.changed.emit()
 
     @Slot()
     def cancelTest(self) -> None:

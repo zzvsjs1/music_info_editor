@@ -37,6 +37,7 @@ from metadata_polisher.session.lookup_editing import (
     change_language,
     incomplete_searchable_group_ids,
     is_group_searchable,
+    is_incomplete_searchable_group,
     set_search_query_override,
 )
 from metadata_polisher.session.mapping_editing import apply_manual_track_mapping
@@ -47,6 +48,7 @@ from metadata_polisher.session.state import (
     StateApplicationResult,
     apply_group_lookup_result,
 )
+from metadata_polisher.ui.models.diff_model import format_library_path
 
 if TYPE_CHECKING:
     from metadata_polisher.ui.quick.backend import QuickBackend
@@ -122,6 +124,7 @@ class QuickLookup(QObject):
     """Keep provider ownership and immutable dialogue drafts outside QML views."""
 
     changed = Signal()
+    contact_finished = Signal(str)
 
     def __init__(self, host: QuickBackend, service: LookupService | None = None) -> None:
         super().__init__(host)
@@ -271,12 +274,53 @@ class QuickLookup(QObject):
         album = captured.group.album_title or "Untitled album"
         return f"Local album: {album}\n{folder_label}: " + "\n".join(folders)
 
-    def _candidate_selection_notice(self) -> str:
-        """Explain a changed main selection without retargeting the candidate."""
-        captured = self._candidate_group
-        current = self._host._group()
+    def _candidate_provider_issue(self, identity: ReleaseMediumIdentity) -> str:
+        # Injected catalogues own their provider route. Only the live runtime
+        # needs Settings to match the engine that supplied the captured result.
+        if self._service is not None or identity[0] == self._host.app_settings.providers.selected_provider_id:
+            return ""
 
-        if captured is None or (current is not None and current.group.group_id == captured.group.group_id):
+        provider = provider_label(identity[0], fallback=identity[0])
+        return f"Select {provider} in Settings to choose this release, or use Find Metadata to search again."
+
+    def _candidate_target(self, entry: RankedReleaseMedium | None) -> tuple[GroupState | None, str]:
+        """Resolve the captured album independently of the main selection."""
+        captured = self._candidate_group
+        if captured is None or not self._candidate_visible:
+            return None, ""
+
+        current = next(
+            (group for group in self._host.session_state.groups if group.group.group_id == captured.group.group_id),
+            None,
+        )
+        if current is not None and current.requires_rescan:
+            return None, "The files changed. Rescan the library before searching for metadata again."
+
+        if current is None or current.candidate_lookup is None:
+            return None, "The group changed. Select the album and use Find Metadata to search again."
+
+        if current.revision != captured.revision or current.candidate_lookup != captured.candidate_lookup:
+            return None, "The group changed. Reopen Choose candidate for this album to see its current results."
+
+        if entry is not None:
+            issue = self._candidate_provider_issue(entry.identity)
+            if issue:
+                return None, issue
+
+        return current, ""
+
+    def _can_accept_candidate(self) -> bool:
+        entry = self._candidate_entry()
+        return self._idle() and entry is not None and self._candidate_target(entry)[0] is not None
+
+    def _candidate_selection_notice(self) -> str:
+        """Only describe the selection change when the captured album can still be updated."""
+        target, issue = self._candidate_target(self._candidate_entry())
+        if target is None:
+            return issue
+
+        current = self._host._group()
+        if current is not None and current.group.group_id == target.group.group_id:
             return ""
 
         selected = (
@@ -295,8 +339,8 @@ class QuickLookup(QObject):
         ]
 
     def _mapping_rows(self) -> list[dict[str, object]]:
-        group, mapping = self._mapping_group, self._mapping
-        if group is None or mapping is None:
+        state, group, mapping = self._mapping_state, self._mapping_group, self._mapping
+        if state is None or group is None or mapping is None:
             return []
 
         assignments = {item.local_file_id: item for item in mapping.mappings}
@@ -321,7 +365,7 @@ class QuickLookup(QObject):
             rows.append(
                 {
                     "id": source.file_id,
-                    "file": source.path.name,
+                    "file": format_library_path(source.path, state.root),
                     "title": source.read_result.metadata.title or "—",
                     "duration": _duration(source.read_result.stream_info.duration_seconds),
                     "track": provider_index,
@@ -406,7 +450,10 @@ class QuickLookup(QObject):
     )
     canFindAll = Property(
         bool,
-        lambda self: self._idle() and bool(self._incomplete_groups()),
+        lambda self: self._idle() and any(
+            is_incomplete_searchable_group(group, self._host.app_settings.providers.selected_provider_id)
+            for group in self._host.session_state.groups
+        ),
         notify=changed,
     )
     canChoose = Property(bool, _can_choose, notify=changed)
@@ -424,9 +471,10 @@ class QuickLookup(QObject):
     candidateLocalContext = Property(str, _candidate_local_context, notify=changed)
     candidateSelectionNotice = Property(str, _candidate_selection_notice, notify=changed)
     candidateKey = Property(str, lambda self: self._candidate_key, notify=changed)
-    canAcceptCandidate = Property(
+    canAcceptCandidate = Property(bool, _can_accept_candidate, notify=changed)
+    canExplainCandidate = Property(
         bool,
-        lambda self: self._idle() and self._candidate_visible and self._candidate_entry() is not None,
+        lambda self: self._candidate_visible and self._candidate_entry() is not None,
         notify=changed,
     )
     whyVisible = Property(bool, lambda self: self._why_visible, notify=changed)
@@ -517,9 +565,11 @@ class QuickLookup(QObject):
 
         host = self._host
         settings = host.app_settings
-        if identity is not None and self._service is None and identity[0] != settings.providers.selected_provider_id:
-            host.set_status("Switch Settings back to this candidate's provider, or start a new lookup.")
-            return False
+        if identity is not None:
+            issue = self._candidate_provider_issue(identity)
+            if issue:
+                host.set_status(issue)
+                return False
 
         service = self._service or self._configured_service(settings.providers)
         if service is None:
@@ -697,20 +747,13 @@ class QuickLookup(QObject):
 
     @Slot(result=bool)
     def chooseCandidate(self) -> bool:
-        captured, entry = self._candidate_group, self._candidate_entry()
-        if not self._idle() or not self._candidate_visible or captured is None or entry is None:
+        entry = self._candidate_entry()
+        if not self._idle() or not self._candidate_visible or entry is None:
             return False
 
-        current = next(
-            (group for group in self._host.session_state.groups if group.group.group_id == captured.group.group_id),
-            None,
-        )
-        if (
-            current is None
-            or current.revision != captured.revision
-            or current.candidate_lookup != captured.candidate_lookup
-        ):
-            self._host.set_status("The group changed. Open the candidate results again.")
+        current, issue = self._candidate_target(entry)
+        if current is None:
+            self._host.set_status(issue)
             return False
 
         # Closing first also latches duplicate double-click/activation signals.
@@ -985,7 +1028,9 @@ class QuickLookup(QObject):
                 self._queue.clear()
                 self._bulk = False
         else:
-            self._host.set_status("Contact saved for this session. Test the selected provider again.")
+            message = "Contact saved for this session. Test the selected provider again."
+            self._host.set_status(message)
+            self.contact_finished.emit(message)
         return True
 
     @Slot()
@@ -1003,7 +1048,9 @@ class QuickLookup(QObject):
         self._contact_visible, self._contact_target = False, None
         self._queue.clear()
         self._bulk = False
-        self._host.set_status("MusicBrainz contact was not provided; no request was sent.")
+        message = "MusicBrainz contact was not provided. No request was sent."
+        self._host.set_status(message)
+        self.contact_finished.emit(message)
         self.changed.emit()
 
     def invalidate_session_credentials(self) -> None:

@@ -177,9 +177,13 @@ def test_library_only_offers_inclusion_for_checkable_rows(selection_scene, qtbot
         backend.set_included_file_ids(frozenset())
 
     table = window.findChild(QQuickItem, "fileTable")
-    view = next(child for child in table.findChildren(QQuickItem)
-                if child.metaObject().className() == "QQuickTableView")
-    qtbot.waitUntil(lambda: view.property("rows") > 0)
+    expected_id = backend.files.data(backend.files.index(0, 0), Qt.ItemDataRole.UserRole)
+    # TableView can retain the old delegate until its next layout pass, even
+    # when a reset leaves the row count and stable identity unchanged.
+    qtbot.waitUntil(lambda: any(
+        item.property("stableId") == expected_id and item.property("column") == 0
+        and item.property("included") is False for item in visual_items(table)
+    ))
     assert not any(item.inherits("QQuickCheckBox") and item.isVisible() for item in visual_items(table))
     assert not window.findChild(QQuickItem, "includeSelectedButton").isEnabled()
     before = backend.includedFileIds

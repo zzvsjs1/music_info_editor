@@ -237,6 +237,7 @@ ApplicationWindow {
 
             ActionButton {
                 objectName: "saveEditButton"
+                highlighted: true
                 text: "Use value"
                 ToolTip.visible: hovered
                 ToolTip.text: "Use this value in review (Ctrl+Enter)."

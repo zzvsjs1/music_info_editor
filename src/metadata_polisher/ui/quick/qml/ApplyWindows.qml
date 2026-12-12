@@ -41,7 +41,7 @@ Item {
         id: summaryWindow
         objectName: "applySummaryWindow"
         title: "Review changes before writing"
-        width: Math.min(700, Screen.desktopAvailableWidth - metrics.screenHorizontalMargin)
+        width: Math.min(900, Screen.desktopAvailableWidth - metrics.screenHorizontalMargin)
         height: Math.min(620, Screen.desktopAvailableHeight - metrics.screenVerticalMargin)
         minimumWidth: 600
         minimumHeight: 420
@@ -83,6 +83,10 @@ Item {
 
             RowTable {
                 objectName: "applySummaryFilesTable"
+                onRowsChanged: {
+                    if (!rows.some(row => String(row.id) === currentId))
+                        currentId = rows.length ? String(rows[0].id) : "";
+                }
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumHeight: metrics.diagnosticHeight * 2
@@ -91,8 +95,8 @@ Item {
                 preferenceKey: "ApplySummaryDialog/applySummaryFilesTable"
                 gridLines: true
                 columns: [
-                    {key: "file", label: "File", width: 230},
-                    {key: "fields", label: "Tag fields", width: 70, detailKey: "fieldDetails", sortType: "number"},
+                    {key: "file", label: "File", width: 190},
+                    {key: "fieldDetails", label: "Tag changes", width: 300},
                     {key: "decision", label: "Filename decision", width: 130},
                     {key: "final", label: "Final filename", width: 230}
                 ]
@@ -118,6 +122,7 @@ Item {
 
                 ActionButton {
                     objectName: "confirmApplyButton"
+                    highlighted: true
                     text: "Apply changes"
                     enabled: owner.apply.summaryCanApply
                     onClicked: owner.apply.confirmApply()
@@ -260,6 +265,7 @@ Item {
 
                 ActionButton {
                     objectName: "acceptRenameButton"
+                    highlighted: true
                     text: owner.apply.renameRemovesOnly ? "Remove rename choices" : "Include chosen files and review changes…"
                     enabled: owner.apply.renameCanAccept
                     onClicked: owner.apply.acceptRename()

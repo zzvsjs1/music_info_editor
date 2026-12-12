@@ -3,9 +3,10 @@
 from dataclasses import replace
 
 import pytest
-from PySide6.QtCore import QPointF
-from PySide6.QtGui import QFont
-from PySide6.QtQuick import QQuickItem
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QFont, QGuiApplication
+from PySide6.QtQuick import QQuickItem, QQuickWindow
+from PySide6.QtTest import QTest
 
 from tests.ui.test_quick_window import backend, click_item, open_review, scene  # noqa: F401
 
@@ -33,6 +34,26 @@ def matching_filename_scene(scene):  # noqa: F811
     first = replace(first, path=first.path.with_name("01. First title.flac"))
     interface.set_state(replace(state, groups=(replace(group, group=replace(group.group, files=(first, second))),)))
     return window, interface
+
+
+def test_closed_review_defers_filename_checks_until_open(scene, monkeypatch):  # noqa: F811
+    from metadata_polisher.ui.quick import backend as quick_backend
+
+    window, interface = scene
+    original = quick_backend.scoped_filename_previews
+    checked = []
+
+    def preview(state, file_ids, included, settings):
+        checked.append(file_ids)
+        return original(state, file_ids, included, settings)
+
+    monkeypatch.setattr(quick_backend, "scoped_filename_previews", preview)
+    interface.selectFile("first", False)
+    interface.selectFile("second", False)
+    assert not checked
+    review = open_review(window, interface)
+    assert checked == [frozenset({"second"})]
+    assert item(review, "filenameDetails").isVisible() == interface.hasFilenameSuggestion
 
 
 def test_collapsed_sections_give_metadata_the_main_work_area(matching_filename_scene, qtbot):
@@ -121,6 +142,72 @@ def test_footer_opens_final_review_without_submitting_a_write(scene, qtbot):  # 
     interface.applyUi.cancelApply()
     assert interface.canUndo
     assert interface.includedFileIds == ["first"]
+
+
+@pytest.mark.parametrize("in_review", [True, False])
+@pytest.mark.parametrize("key", [Qt.Key.Key_Return, Qt.Key.Key_Enter])
+def test_apply_shortcut_belongs_to_the_focused_window(scene, qtbot, in_review, key):  # noqa: F811
+    window, interface = scene
+    interface.selectFile("first", False)
+    interface.selectField("title")
+    assert interface.beginEdit() and interface.commitEdit("Reviewed title")
+    review = open_review(window, interface)
+    click_item(review, "includeReviewScopeButton")
+    target = review if in_review else window
+    target.requestActivate()
+    qtbot.waitUntil(lambda: QGuiApplication.focusWindow() is target)
+    QTest.keyClick(target, key, Qt.KeyboardModifier.ControlModifier)
+    summary = window.findChild(QQuickWindow, "applySummaryWindow")
+    qtbot.waitUntil(summary.isVisible, timeout=1500)
+    qtbot.waitUntil(lambda: summary.activeFocusItem() is item(summary, "cancelApplyButton"), timeout=1500)
+    QTest.keyClick(summary, Qt.Key.Key_Escape)
+    qtbot.waitUntil(lambda: not summary.isVisible())
+    assert review.isVisible() and interface.includedFileIds == ["first"]
+    assert not interface.executor.pending
+
+
+def test_empty_review_reclaims_proposed_space_until_a_suggestion_arrives(scene, qtbot):  # noqa: F811
+    from metadata_polisher.domain.metadata import MetadataField
+    from tests.ui.test_quick_table_interaction import visual_items
+    from tests.unit.session.test_review_editing import make_selected_session, proposal
+
+    window, interface = scene
+    interface.selectFile("first", False)
+    review = open_review(window, interface)
+    table = item(review, "reviewTable")
+
+    def proposed_visible():
+        controls = list(visual_items(table))
+        review._review_items = controls
+        return any(control.property("stableId") == "title" and control.property("column") == 3
+                   and control.isVisible() and control.width() > 0 for control in controls)
+
+    qtbot.wait(80)
+    assert not proposed_visible()
+    state = make_selected_session((proposal(MetadataField.TITLE, "Another title"),))
+    interface.set_state(state)
+    interface.selectFile(state.groups[0].group.files[0].file_id, False)
+    qtbot.waitUntil(proposed_visible)
+
+
+def test_apply_actions_agree_and_confirmation_exposes_first_change_on_open(scene, qtbot):  # noqa: F811
+    window, interface = scene
+    interface.selectFile("first", False)
+    interface.selectField("title")
+    interface.reviewAction("keep_existing")
+    interface.setIncluded("first", True)
+    review = open_review(window, interface)
+    assert not item(review, "reviewApplyButton").isEnabled()
+    assert not item(window, "applySelectedButton").isEnabled()
+    assert interface.beginEdit()
+    assert interface.commitEdit("New title")
+    assert item(review, "reviewApplyButton").isEnabled()
+    assert item(window, "applySelectedButton").isEnabled()
+    click_item(review, "reviewApplyButton")
+    summary = window.findChild(QQuickWindow, "applySummaryWindow")
+    qtbot.waitUntil(summary.isVisible)
+    assert "First title → New title" in item(summary, "applySummaryFilesTable").property("details")
+    assert not interface.executor.pending
 
 
 def test_new_rename_suggestions_and_scan_warnings_open_their_details(matching_filename_scene, qtbot):

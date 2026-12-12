@@ -1,19 +1,16 @@
-"""Read-only metadata diff rows for one selected reviewed file."""
+"""Read-only metadata diff rows for the current review scope."""
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, QPersistentModelIndex, Qt
 
 from metadata_polisher.domain.media import LocalMediaFile
-from metadata_polisher.domain.metadata import (
-    FieldReadState,
-    MetadataField,
-    MetadataSnapshot,
-    Position,
-)
+from metadata_polisher.domain.metadata import FieldReadState, MetadataField, Position, metadata_value
 from metadata_polisher.domain.review import FieldDecisionKind, FieldReviewState, FieldValue
 from metadata_polisher.session.review_editing import AggregatedValue, AggregateValueState, aggregate_review_fields
+from metadata_polisher.session.review_previews import reviewed_files_by_id
 from metadata_polisher.session.state import ReviewedFileState, SessionState, VerifiedWriteReceipt
 
 # The invalid parent is read-only and represents this flat model's root.
@@ -22,6 +19,7 @@ _ROOT_INDEX = QModelIndex()
 # Keep semantic absence separate from display text: an actual title can be
 # called Empty or No suggestion and must still look like ordinary metadata.
 PLACEHOLDER_ROLE = Qt.ItemDataRole.UserRole + 10
+FINAL_CHANGED_ROLE = Qt.ItemDataRole.UserRole + 11
 
 DIFF_HEADERS = (
     "Field",
@@ -50,16 +48,36 @@ class DiffRow:
     """One managed field projection keyed by its MetadataField enum member."""
 
     field: MetadataField
-    values: tuple[str, ...]
+    values: tuple[FieldValue, ...]
     tooltip: str
     placeholder_columns: frozenset[int] = frozenset()
+    final_changed: bool = False
+
+    def detail(self, column: int) -> str:
+        return f"{DIFF_HEADERS[column]}: {format_field_value(self.values[column], detailed=True)}"
+
+    def display(self, column: int) -> str:
+        value = self.values[column]
+        compact = format_field_value(value)
+        # Expand only collisions. This includes not-yet-accepted proposals.
+        if isinstance(value, tuple) and any(
+            other != value and format_field_value(other) == compact for other in self.values[2:5]
+        ):
+            return format_field_value(value, detailed=True)
+
+        return compact
 
 
-def format_field_value(value: FieldValue | None) -> str:
+def format_field_value(value: FieldValue | None, *, detailed: bool = False) -> str:
     if value is None:
         return "—"
 
     if isinstance(value, tuple):
+        # A literal semicolon can occur inside one tag. Keep the typed values
+        # until rendering so full details can distinguish it from a separator.
+        if detailed:
+            return json.dumps(value, ensure_ascii=False)
+
         return "; ".join(value) or "—"
 
     if isinstance(value, Position):
@@ -91,11 +109,11 @@ def _is_empty(value: FieldValue | None) -> bool:
     return value is None or value == () or value == Position() or value == ""
 
 
-def _display_value(value: FieldValue | None, empty_label: str = "Empty") -> str:
-    return empty_label if _is_empty(value) else format_field_value(value)
+def _display_value(value: FieldValue | None, empty_label: str = "Empty") -> FieldValue:
+    return empty_label if value is None or _is_empty(value) else value
 
 
-def _existing_text(value: FieldValue | None, read_state: FieldReadState) -> str:
+def _existing_value(value: FieldValue | None, read_state: FieldReadState) -> FieldValue:
     # A read failure is unavailable evidence, never an empty field which could
     # safely receive an addition. Preserve this distinction in the value cell.
     if read_state in {FieldReadState.UNREADABLE, FieldReadState.UNSUPPORTED}:
@@ -175,7 +193,7 @@ def _tooltip(review: FieldReviewState) -> str:
     # suggestions, and its copyable details must explain the value before the
     # user accepts it, including which release supplied that particular text.
     for proposal in review.proposals:
-        lines.append(f"Proposal: {format_field_value(proposal.value)} · {proposal.confidence.value}")
+        lines.append(f"Proposal: {format_field_value(proposal.value, detailed=True)} · {proposal.confidence.value}")
 
         for member in proposal.members:
             provenance = member.provenance
@@ -193,34 +211,6 @@ def _tooltip(review: FieldReviewState) -> str:
     return "\n".join(lines)
 
 
-def _metadata_value(metadata: MetadataSnapshot, field: MetadataField) -> FieldValue | None:
-    if field is MetadataField.TITLE:
-        return metadata.title
-
-    if field is MetadataField.ARTISTS:
-        return metadata.artists
-
-    if field is MetadataField.ALBUM:
-        return metadata.album
-
-    if field is MetadataField.ALBUM_ARTISTS:
-        return metadata.album_artists
-
-    if field is MetadataField.COMPOSERS:
-        return metadata.composers
-
-    if field is MetadataField.TRACK:
-        return metadata.track
-
-    if field is MetadataField.DISC:
-        return metadata.disc
-
-    if field is MetadataField.DATE:
-        return metadata.date
-
-    return metadata.genres
-
-
 def _diff_rows(
     source: LocalMediaFile,
     reviewed: ReviewedFileState | None,
@@ -235,6 +225,8 @@ def _diff_rows(
         if reviewed is not None
         else {}
     )
+    change_set = reviewed.change_set if reviewed is not None else None
+    changed = {item.field: item.new_value for item in change_set.metadata_changes} if change_set else {}
     rows: list[DiffRow] = []
 
     for field in MetadataField:
@@ -245,7 +237,7 @@ def _diff_rows(
             # A latent value in the snapshot is not readable evidence when the
             # reader marked this field missing, unsupported or unreadable.
             existing = (
-                _metadata_value(source.read_result.metadata, field)
+                metadata_value(source.read_result.metadata, field)
                 if read_state is FieldReadState.PRESENT
                 else None
             )
@@ -263,9 +255,9 @@ def _diff_rows(
                     (
                         FIELD_LABELS[field],
                         status,
-                        _existing_text(existing, read_state),
+                        _existing_value(existing, read_state),
                         "No suggestion",
-                        _existing_text(existing, read_state),
+                        _existing_value(existing, read_state),
                         "—",
                     ),
                     f"Read state: {read_state.value}",
@@ -276,16 +268,11 @@ def _diff_rows(
             continue
 
         recommended = review.proposals[0].value if review.proposals else None
-        final = _final_value(review)
 
         # Position decisions can supply only one component. The ChangeSet has
         # already resolved the retained number/total, so it is the final preview's
         # authority just as it is the writer's authority.
-        if reviewed is not None and reviewed.change_set is not None:
-            final = next(
-                (change.new_value for change in reviewed.change_set.metadata_changes if change.field is field),
-                review.existing_value,
-            )
+        final = changed.get(field, review.existing_value) if change_set else _final_value(review)
 
         status = _status(review)
 
@@ -309,13 +296,14 @@ def _diff_rows(
                 values=(
                     FIELD_LABELS[field],
                     status,
-                    _existing_text(review.existing_value, review.read_state),
+                    _existing_value(review.existing_value, review.read_state),
                     _display_value(recommended, "No suggestion"),
-                    _existing_text(final, review.read_state),
+                    _existing_value(final, review.read_state),
                     _sources(review),
                 ),
                 tooltip=f"{_tooltip(review)}\nSources: {_sources(review)}",
                 placeholder_columns=placeholders,
+                final_changed=field in changed,
             )
         )
 
@@ -358,51 +346,73 @@ class MetadataDiffModel(QAbstractTableModel):
     def set_selection(self, state: SessionState, file_ids: tuple[str, ...]) -> None:
         """Present heterogeneous values without manufacturing writable text."""
         aggregate = aggregate_review_fields(state, file_ids, tuple(MetadataField))
-        per_file = {
-            source.file_id: _diff_rows(source, next((reviewed for reviewed in group.reviewed_files
-                                                     if reviewed.file_id == source.file_id), None), state.written_files)
-            for group in state.groups for source in group.group.files if source.file_id in file_ids
-        }
-        paths = {
-            source.file_id: format_library_path(source.path, state.root)
+        selected = frozenset(file_ids)
+        reviews = reviewed_files_by_id(state)
+        per_file = tuple(
+            (
+                format_library_path(source.path, state.root),
+                _diff_rows(source, reviews.get(source.file_id), state.written_files),
+            )
             for group in state.groups
             for source in group.group.files
-            if source.file_id in file_ids
-        }
+            if source.file_id in selected
+        )
 
-        def text(value: AggregatedValue, *, proposed: bool = False) -> str:
+        def display(value: AggregatedValue, *, proposed: bool = False) -> FieldValue:
             # Mixed is only a display label. The aggregate retains its typed state
             # so a batch command still resolves each file's own semantic value.
             if value.state in {AggregateValueState.MISSING, AggregateValueState.EMPTY}:
                 return "No suggestion" if proposed else "Empty"
 
-            return (format_field_value(value.value) if value.state is AggregateValueState.VALUE
-                    else "Mixed values" if value.state is AggregateValueState.MIXED
-                    else value.state.value.capitalize())
+            if value.state is AggregateValueState.VALUE:
+                assert value.value is not None
+                return value.value
+
+            return "Mixed values" if value.state is AggregateValueState.MIXED else value.state.value.capitalize()
 
         rows = []
 
         for index, item in enumerate(aggregate):
-            statuses = tuple(dict.fromkeys(rows[index].values[1] for rows in per_file.values()))
+            statuses = dict.fromkeys(str(file_rows[index].values[1]) for _, file_rows in per_file)
             details = "\n\n".join(
-                f"File: {paths[file_id]}\n"
-                f"Existing: {file_rows[index].values[2]}\n"
-                f"Proposed: {file_rows[index].values[3]}\n"
-                f"Final: {file_rows[index].values[4]}\n"
+                f"File: {path}\n"
+                f"{file_rows[index].detail(2)}\n"
+                f"{file_rows[index].detail(3)}\n"
+                f"{file_rows[index].detail(4)}\n"
                 f"{file_rows[index].tooltip}"
-                for file_id, file_rows in per_file.items()
+                for path, file_rows in per_file
             )
-            rows.append(DiffRow(item.field, (
-                FIELD_LABELS[item.field], " / ".join(statuses), text(item.existing), text(item.proposed, proposed=True),
-                text(item.final), "Per-file sources in details",
-            ), details, frozenset(
-                column for column, value in ((2, item.existing), (3, item.proposed), (4, item.final))
-                if value.state in {AggregateValueState.MISSING, AggregateValueState.EMPTY}
-            )))
+            rows.append(DiffRow(
+                field=item.field,
+                values=(
+                    FIELD_LABELS[item.field], " / ".join(statuses), display(item.existing),
+                    display(item.proposed, proposed=True), display(item.final), "Per-file sources in details",
+                ),
+                tooltip=details,
+                placeholder_columns=frozenset(
+                    column for column, value in ((2, item.existing), (3, item.proposed), (4, item.final))
+                    if value.state in {AggregateValueState.MISSING, AggregateValueState.EMPTY}
+                ),
+                final_changed=any(file_rows[index].final_changed for _, file_rows in per_file),
+            ))
 
         self.beginResetModel()
         self._rows = tuple(rows)
         self.endResetModel()
+
+    @property
+    def has_proposals(self) -> bool:
+        return any(3 not in row.placeholder_columns for row in self._rows)
+
+    def field_details(self, fields: tuple[MetadataField, ...]) -> str:
+        """Return the highlighted rows in table order, including source evidence."""
+        sections = []
+        for row in self._rows:
+            if row.field in fields:
+                lines = [FIELD_LABELS[row.field], *(row.detail(column) for column in range(1, len(DIFF_HEADERS)))]
+                sections.append("\n".join((*lines, row.tooltip)))
+
+        return "\n\n".join(sections)
 
     def rowCount(self, parent: QModelIndex | QPersistentModelIndex = _ROOT_INDEX) -> int:
         return 0 if parent.isValid() else len(self._rows)
@@ -426,15 +436,18 @@ class MetadataDiffModel(QAbstractTableModel):
         row = self._rows[index.row()]
 
         if role in {Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.AccessibleTextRole}:
-            return row.values[index.column()]
+            return row.display(index.column())
 
         if role == Qt.ItemDataRole.ToolTipRole:
             # The cell's complete text stays inspectable when the table elides
             # it, followed by the existing provenance and review diagnostics.
-            return f"{DIFF_HEADERS[index.column()]}: {row.values[index.column()]}\n{row.tooltip}"
+            return f"{row.detail(index.column())}\n{row.tooltip}"
 
         if role == PLACEHOLDER_ROLE:
             return index.column() in row.placeholder_columns
+
+        if role == FINAL_CHANGED_ROLE:
+            return index.column() == 4 and row.final_changed
 
         if role == Qt.ItemDataRole.UserRole:
             # Controllers retain this enum across resets; visible row positions

@@ -1,9 +1,13 @@
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Templates as T
 
-// Give every action the same modest breathing room while leaving Qt's active
-// Controls style to draw the background, focus ring and disabled state.
-Button {
+// A template gives primary actions the same contrast on Windows and Fusion
+// without replacing the platform style or customising a native background.
+T.Button {
+    id: control
+    AppTheme { id: theme; target: control }
+    readonly property bool primary: enabled && highlighted
+    hoverEnabled: true
     UiMetrics {
         id: metrics
     }
@@ -21,4 +25,26 @@ Button {
     implicitHeight: Math.max(metrics.buttonMinimumHeight,
         implicitBackgroundHeight + topInset + bottomInset,
         implicitContentHeight + topPadding + bottomPadding)
+
+    contentItem: Text {
+        text: control.text.replace(/&&/g, "&")
+        textFormat: Text.PlainText
+        font: control.font
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        elide: Text.ElideRight
+        color: control.primary ? theme.accentText
+            : control.checked && control.enabled ? theme.selectedText : control.palette.buttonText
+    }
+
+    background: Rectangle {
+        radius: 5
+        color: control.primary
+            ? theme.blend(theme.accent, theme.accentText, control.down ? 0.16 : control.hovered ? 0.08 : 0)
+            : control.down || control.checked ? theme.selection : control.hovered ? theme.divider
+            : control.flat ? "transparent" : control.palette.base
+        border.color: control.visualFocus ? control.palette.text
+            : control.primary || control.flat ? "transparent" : theme.divider
+        border.width: control.visualFocus ? 2 : 1
+    }
 }

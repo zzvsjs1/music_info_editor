@@ -66,6 +66,7 @@ __all__ = (
     "apply_field_decision",
     "apply_rename_choices",
     "has_safe_additions",
+    "has_usable_proposals",
     "local_reviews_after_lookup_reset",
     "rebuild_reviewed_files",
     "reconcile_lookup_reviews",
@@ -586,6 +587,18 @@ def has_safe_additions(state: SessionState, file_ids: frozenset[str]) -> bool:
     )
 
 
+def has_usable_proposals(
+    state: SessionState, file_ids: frozenset[str], fields: tuple[MetadataField, ...],
+) -> bool:
+    """Enable a partial batch only if at least one selected pair can take a proposal."""
+    return any(
+        review.proposals and _batch_field_evidence_reason(file, review, BatchReviewAction.USE_CANDIDATE) is None
+        for group in state.groups if not group.requires_rescan
+        for file in group.reviewed_files if file.file_id in file_ids
+        for review in file.reviews if review.field in fields
+    )
+
+
 def _batch_field_decision(review: FieldReviewState, command: BatchReviewCommand) -> FieldReviewState | None:
     if command.action is BatchReviewAction.KEEP_EXISTING:
         return set_keep_existing_decision(review)
@@ -720,16 +733,16 @@ def _batch_field_scope_reason(
 def _batch_field_evidence_reason(
     reviewed: ReviewedFileState,
     current: FieldReviewState,
-    command: BatchReviewCommand,
+    action: BatchReviewAction,
 ) -> str | None:
     """Keep unreadable fields and unresolved track identities out of edits."""
     if current.read_state in {FieldReadState.UNREADABLE, FieldReadState.UNSUPPORTED} and (
-        command.action is not BatchReviewAction.KEEP_EXISTING
+        action is not BatchReviewAction.KEEP_EXISTING
     ):
         return "This field cannot safely be edited."
 
     if (
-        command.action in {BatchReviewAction.USE_CANDIDATE, BatchReviewAction.ACCEPT_SAFE_ADDITIONS}
+        action in {BatchReviewAction.USE_CANDIDATE, BatchReviewAction.ACCEPT_SAFE_ADDITIONS}
         and _needs_track_mapping(reviewed, current)
     ):
         return "Resolve this file's track mapping first."
@@ -757,7 +770,7 @@ def _collect_batch_field_edits(
 
             reviewed = edits.reviews[file_id]
             current = next(review for review in reviewed.reviews if review.field is field)
-            reason = _batch_field_evidence_reason(reviewed, current, command)
+            reason = _batch_field_evidence_reason(reviewed, current, command.action)
 
             if reason is not None:
                 edits.blocked.append(BatchReviewOutcome(file_id, field, reason))

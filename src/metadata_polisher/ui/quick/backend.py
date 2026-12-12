@@ -5,9 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from PySide6.QtCore import Property, QObject, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
-from metadata_polisher.application.apply_summary import ApplySummary, build_apply_summary
 from metadata_polisher.application.changes import ChangeIssueCode, ChangeIssueSeverity, FileChangeSet
 from metadata_polisher.application.scanning import ScanLibraryResult, ScanLibraryService
 from metadata_polisher.domain.metadata import FieldReadState, MetadataField, Position
@@ -42,10 +41,11 @@ from metadata_polisher.session.review_editing import (
     apply_batch_review,
     apply_field_decision,
     has_safe_additions,
+    has_usable_proposals,
     review_undo_targets,
     undo_last_review_action,
 )
-from metadata_polisher.session.review_previews import scoped_change_sets, scoped_filename_previews
+from metadata_polisher.session.review_previews import scoped_filename_previews
 from metadata_polisher.session.state import (
     GroupSelection,
     GroupState,
@@ -60,7 +60,7 @@ from metadata_polisher.session.state import (
     set_selection,
 )
 from metadata_polisher.ui.models import FileTableModel, MetadataDiffModel
-from metadata_polisher.ui.models.diff_model import FIELD_LABELS
+from metadata_polisher.ui.models.diff_model import FIELD_LABELS, format_library_path
 from metadata_polisher.ui.models.group_model import GroupListModel, GroupPresentationStatus, classify_group
 from metadata_polisher.ui.pending_work import pending_work_summary
 from metadata_polisher.ui.qt_bridge import QtOperationBridge
@@ -69,6 +69,7 @@ from metadata_polisher.ui.quick.models import QuickTableModel
 from metadata_polisher.ui.quick.preferences import QuickLayout
 
 if TYPE_CHECKING:
+    from metadata_polisher.ui.quick.apply import BatchPreview
     from metadata_polisher.ui.quick.library import QuickLibrary
     from metadata_polisher.ui.quick.lookup import QuickLookup
 
@@ -107,6 +108,8 @@ class QuickBackend(QObject):
     """Own session choices; project them through properties and explicit commands."""
 
     changed = Signal()
+    statusChanged = Signal()
+    progressChanged = Signal()
     cancellation_requested = Signal(str)
     controller_failed = Signal(str, object)
 
@@ -121,6 +124,10 @@ class QuickBackend(QObject):
         app_dir: Path | None = None,
     ) -> None:
         super().__init__()
+        # A full snapshot may also start or finish work and change the status.
+        # Intermediate progress and message updates never invalidate the library.
+        self.changed.connect(self.statusChanged)
+        self.changed.connect(self.progressChanged)
         self.session_state = state if state is not None else SessionState(root=None)
         self.app_settings = settings or AppSettings()
         self.settings_file = settings_file
@@ -136,21 +143,7 @@ class QuickBackend(QObject):
         self._reduced: set[str] = set()
         self._closed = False
         self._cancelling = False
-        self._selected: tuple[str, ...] = ()
-        self._file_focus = ""
-        self._file_anchor = ""
-        self._group_anchor = ""
-        self._field_anchor = MetadataField.TITLE.value
-        self._included: frozenset[str] = frozenset()
-        self._field = MetadataField.TITLE
-        # A focused row is navigation state, not permission to change a field.
-        # The user must explicitly highlight fields before a review command.
-        self._fields: tuple[MetadataField, ...] = ()
-        self._group_selection: tuple[str, ...] = ()
-        self._scope = "selected"
-        self._filename_changes: tuple[FileChangeSet, ...] | None = None
         self._review_visible = False
-        self._proposal = 0
         self._confirmation: tuple[SessionState, Callable[[], None]] | None = None
         self._confirmation_title = ""
         self._confirmation_text = ""
@@ -187,8 +180,28 @@ class QuickBackend(QObject):
         self.bridge.failed.connect(self._on_failed)
         self._diagnostics = QuickDiagnostics(self)
         self._layout = QuickLayout(self)
-        self._ensure_group()
+        self._reset_library_selection()
         self._refresh()
+
+    def _reset_library_selection(self) -> None:
+        """Start a fresh review only on initialisation or an accepted scan."""
+        self._selected: tuple[str, ...] = ()
+        self._file_focus = ""
+        self._file_anchor = ""
+        self._group_anchor = ""
+        self._included: frozenset[str] = frozenset()
+        self._group_selection: tuple[str, ...] = ()
+        # Navigation focus alone must never authorise edits in the new library.
+        self._field = MetadataField.TITLE
+        self._field_anchor = self._field.value
+        self._fields: tuple[MetadataField, ...] = ()
+        self._scope = "selected"
+        self._scope_file_ids: tuple[str, ...] = ()
+        self._scope_members: frozenset[str] = frozenset()
+        self._filename_changes: tuple[FileChangeSet, ...] | None = None
+        self._batch: BatchPreview | None = None
+        self._proposal = 0
+        self._ensure_group(select_current=True)
 
     @property
     def _rename(self) -> RenameSettings:
@@ -200,18 +213,19 @@ class QuickBackend(QObject):
 
     def set_state(self, state: SessionState) -> None:
         """Publish a canonical session while pruning only invalid UI identities."""
-        if state.selection != self.session_state.selection:
+        selection_changed = state.selection != self.session_state.selection
+        if selection_changed:
             self._group_selection = ()
 
         self.session_state = state
         known = {file.file_id for group in state.groups for file in group.group.files}
         self._included &= known
-        self._ensure_group()
+        self._ensure_group(select_current=selection_changed)
         self._refresh()
 
     def set_status(self, message: str) -> None:
         self._status = redact_sensitive_text(message)
-        self.changed.emit()
+        self.statusChanged.emit()
 
     def _group(self) -> GroupState | None:
         selection = self.session_state.selection
@@ -222,7 +236,7 @@ class QuickBackend(QObject):
 
         return None
 
-    def _ensure_group(self) -> None:
+    def _ensure_group(self, *, select_current: bool) -> None:
         if (
             self._group() is None
             and self.session_state.groups
@@ -232,11 +246,15 @@ class QuickBackend(QObject):
                 self.session_state,
                 GroupSelection(self.session_state.groups[0].group.group_id),
             )
+            select_current = True
 
         known = {group.group.group_id for group in self.session_state.groups}
         self._group_selection = tuple(key for key in self._group_selection if key in known)
-        if not self._group_selection and self._group() is not None:
+        # An explicitly cleared album batch stays empty while the focused
+        # group's review is edited or an operation starts.
+        if select_current and not self._group_selection and self._group() is not None:
             self._group_selection = (self._group_id(),)
+            self._group_anchor = self._group_id()
 
     def _is_busy(self) -> bool:
         return self.session_state.active_operation is not None
@@ -247,7 +265,7 @@ class QuickBackend(QObject):
     def _can_edit(self) -> bool:
         # A mixed scope remains actionable when at least one field/file pair
         # is readable. The batch service reports individual blocked members.
-        ids = self._scope_ids()
+        ids = self._scope_members
         return bool(
             not self._closed
             and not self._is_busy()
@@ -266,21 +284,27 @@ class QuickBackend(QObject):
         )
 
     def _scope_ids(self) -> tuple[str, ...]:
-        """Resolve semantic targets in library order, independently of focus."""
-        if self._scope == "group":
+        """Return the same ordered targets used to build the displayed review."""
+        return self._scope_file_ids
+
+    def _ordered_scope_ids(self) -> tuple[str, ...]:
+        # Selection is confined to the current album. Resolve it in source
+        # order once per review refresh, independently of the visual sort.
+        if self._scope in {"selected", "group"}:
             group = self._group()
-            return tuple(file.file_id for file in group.group.files) if group else ()
+            if group is None:
+                return ()
 
-        ids = tuple(file.file_id for group in self.session_state.groups for file in group.group.files)
-        if self._scope == "library":
-            return ids
+            if self._scope == "group":
+                return tuple(file.file_id for file in group.group.files)
 
-        if self._scope == "included":
-            return tuple(key for key in ids if key in self._included)
+            selected = frozenset(self._selected)
+            return tuple(file.file_id for file in group.group.files if file.file_id in selected)
 
-        # Visual sorting changes navigation, while commands retain canonical
-        # library order just like the group, included, and whole-library scopes.
-        return tuple(key for key in ids if key in self._selected)
+        return tuple(
+            file.file_id for group in self.session_state.groups for file in group.group.files
+            if self._scope == "library" or file.file_id in self._included
+        )
 
     def _group_id(self) -> str:
         group = self._group()
@@ -299,22 +323,7 @@ class QuickBackend(QObject):
         if not self._scope_ids() or not self._fields:
             return "Select a file and a field to inspect its complete values."
 
-        sections = []
-        for row, field in enumerate(MetadataField):
-            if field not in self._fields:
-                continue
-
-            lines = [FIELD_LABELS[field]]
-            for column in range(1, self._review.columnCount()):
-                label = self._review.headerData(column, Qt.Orientation.Horizontal)
-                lines.append(f"{label}: {self._review.index(row, column).data()}")
-
-            # Tooltips retain per-file values for mixed selections and source
-            # evidence for single files. Keep tag text plain and copyable.
-            lines.append(str(self._review.index(row, 0).data(Qt.ItemDataRole.ToolTipRole) or ""))
-            sections.append("\n".join(lines))
-
-        return "\n\n".join(sections)
+        return self._review.field_details(self._fields)
 
     def _edit_type(self) -> str:
         field = self._edit.field if self._edit is not None else self._field
@@ -396,7 +405,7 @@ class QuickBackend(QObject):
         return remainder if first == self._scan_summary() else self._status
 
     def _review_scope_label(self) -> str:
-        ids = frozenset(self._scope_ids())
+        ids = self._scope_members
         count = len(ids)
         suggestions = sum(
             bool(review.proposals)
@@ -419,7 +428,7 @@ class QuickBackend(QObject):
         # same read-only projection. Refresh it lazily when their inputs change.
         if self._filename_changes is None:
             self._filename_changes = scoped_filename_previews(
-                self.session_state, frozenset(self._scope_ids()), self._included, self._rename,
+                self.session_state, self._scope_members, self._included, self._rename,
             )
         return self._filename_changes
 
@@ -488,17 +497,16 @@ class QuickBackend(QObject):
 
         return redact_sensitive_text("\n".join(lines))
 
-    def _included_summary(self) -> ApplySummary:
-        # Reuse the final confirmation's pure counter so a mere inclusion or a
-        # filename preview cannot be described as a pending write. No request,
-        # transaction, or confirmation is created by reading this presentation.
-        changes = scoped_change_sets(self.session_state, self._included)
+    def included_batch(self) -> BatchPreview:
+        # Both windows read these counters. A session refresh or an inclusion
+        # change invalidates the projection. Confirmation still builds its own
+        # immutable request from the current session and settings.
+        if self._batch is None:
+            from metadata_polisher.ui.quick.apply import preview_batch
 
-        return build_apply_summary(
-            changes,
-            backup_enabled=self.app_settings.backup.enabled,
-            report_enabled=self.app_settings.reports.enabled,
-        )
+            self._batch = preview_batch(self.session_state, self._included, self.app_settings)
+
+        return self._batch
 
     def _changes_to_apply_summary(self) -> str:
         count = len(self._included)
@@ -506,12 +514,13 @@ class QuickBackend(QObject):
         if not count:
             return "No changes selected"
 
-        summary = self._included_summary()
+        batch = self.included_batch()
+        summary = batch.summary
 
         # The existing canApply gate allows opening a confirmation with current
         # reviewed blockers. Calling those files ready would conceal the work
         # still required, so retain the explanation until blockers are resolved.
-        if not self._included.issubset(reviewed_file_ids(self.session_state)) or summary.blocking_issues:
+        if batch.missing_review or summary.blocking_issues:
             return f"{count} selected {'file needs' if count == 1 else 'files need'} review"
 
         if not summary.write_file_count:
@@ -585,7 +594,7 @@ class QuickBackend(QObject):
             # index or replacing an accepted second choice with the first.
             self._proposal = review.proposals.index(review.selected_proposal)
 
-    def _filename(self, proposed: bool) -> str:
+    def _filename(self, proposed: bool, *, relative: bool = False) -> str:
         ids = self._scope_ids()
         if len(ids) != 1:
             return f"{len(ids)} files — see Filename previews…" if ids else ""
@@ -598,7 +607,7 @@ class QuickBackend(QObject):
         source = next(
             file for group in self.session_state.groups for file in group.group.files if file.file_id == ids[0]
         )
-        return source.path.name
+        return format_library_path(source.path, self.session_state.root) if relative else source.path.name
 
     def _rename_validation(self) -> str:
         ids = self._scope_ids()
@@ -657,7 +666,7 @@ class QuickBackend(QObject):
         return eligible, tuple(reasons)
 
     def _can_add_review_scope(self) -> bool:
-        additions, _exclusions = self._scope_inclusion(frozenset(self._scope_ids()) - self._included)
+        additions, _exclusions = self._scope_inclusion(self._scope_members - self._included)
         return bool(additions)
 
     # One notification publishes a consistent snapshot. QML has no setters for
@@ -693,9 +702,9 @@ class QuickBackend(QObject):
         lambda self: list(MetadataField).index(self._field) if self._scope_ids() and self._fields else -1,
         notify=changed,
     )
-    status = Property(str, lambda self: self._status, notify=changed)
+    status = Property(str, lambda self: self._status, notify=statusChanged)
     revision = Property(int, lambda self: self.session_state.revision, notify=changed)
-    progress = Property(float, lambda self: self._progress, notify=changed)
+    progress = Property(float, lambda self: self._progress, notify=progressChanged)
     busy = Property(bool, _is_busy, notify=changed)
     canEdit = Property(bool, _can_edit, notify=changed)
     canUndo = Property(
@@ -729,11 +738,11 @@ class QuickBackend(QObject):
     reviewVisible = Property(bool, lambda self: self._review_visible, notify=changed)
     reviewScope = Property(str, lambda self: self._scope, notify=changed)
     scopeFileIds = Property(list, lambda self: list(self._scope_ids()), notify=changed)
-    reviewTargetLabel = Property(str, lambda self: self._filename(False), notify=changed)
+    reviewTargetLabel = Property(str, lambda self: self._filename(False, relative=True), notify=changed)
     reviewScopeLabel = Property(str, _review_scope_label, notify=changed)
-    reviewMessage = Property(str, _review_message, notify=changed)
+    reviewMessage = Property(str, _review_message, notify=statusChanged)
     changesToApplySummary = Property(str, _changes_to_apply_summary, notify=changed)
-    hasChangesToApply = Property(bool, lambda self: self._included_summary().write_file_count > 0, notify=changed)
+    hasChangesToApply = Property(bool, lambda self: self.included_batch().summary.write_file_count > 0, notify=changed)
     scanSummary = Property(str, _scan_summary, notify=changed)
     scanHasWarnings = Property(bool, lambda self: self._scan_warning_count() > 0, notify=changed)
     scanDetails = Property(str, _scan_details, notify=changed)
@@ -753,7 +762,9 @@ class QuickBackend(QObject):
     canUseCandidate = Property(
         bool,
         lambda self: (
-            self._can_edit() and (bool(self._proposals()) or len(self._scope_ids()) > 1 or len(self._fields) > 1)
+            not self._closed and not self._is_busy() and self._edit is None
+            and bool(self._fields and self._scope_members)
+            and has_usable_proposals(self.session_state, self._scope_members, self._fields)
         ),
         notify=changed,
     )
@@ -767,7 +778,7 @@ class QuickBackend(QObject):
         bool,
         lambda self: (
             not self._closed and not self._is_busy() and self._edit is None
-            and has_safe_additions(self.session_state, frozenset(self._scope_ids()))
+            and has_safe_additions(self.session_state, self._scope_members)
         ),
         notify=changed,
     )
@@ -789,7 +800,7 @@ class QuickBackend(QObject):
 
     # A fractional bar is presentation only. Preserve the original counts for
     # exact reporting and provider/item context across intermediate events.
-    progressVisible = Property(bool, lambda self: self._progress_visible, notify=changed)
+    progressVisible = Property(bool, lambda self: self._progress_visible, notify=progressChanged)
     progressTitle = Property(
         str,
         lambda self: {
@@ -798,23 +809,23 @@ class QuickBackend(QObject):
             OperationKind.APPLY: "Applying changes",
             OperationKind.PROVIDER_TEST: "Testing provider",
         }[self._progress_kind],
-        notify=changed,
+        notify=progressChanged,
     )
-    progressKind = Property(str, lambda self: self._progress_kind.value, notify=changed)
-    progressLog = Property(str, lambda self: "\n".join(self._progress_log), notify=changed)
-    progressStage = Property(str, lambda self: self._progress_stage, notify=changed)
-    progressFailed = Property(bool, lambda self: self._progress_failed, notify=changed)
+    progressKind = Property(str, lambda self: self._progress_kind.value, notify=progressChanged)
+    progressLog = Property(str, lambda self: "\n".join(self._progress_log), notify=progressChanged)
+    progressStage = Property(str, lambda self: self._progress_stage, notify=progressChanged)
+    progressFailed = Property(bool, lambda self: self._progress_failed, notify=progressChanged)
     progressCount = Property(
         str,
         lambda self: f"{self._progress_current} / {self._progress_total} in this stage" if self._progress_total else "",
-        notify=changed,
+        notify=progressChanged,
     )
     progressContext = Property(
         str,
         lambda self: " · ".join(filter(None, (self._progress_provider, self._progress_item))),
-        notify=changed,
+        notify=progressChanged,
     )
-    cancelling = Property(bool, lambda self: self._cancelling, notify=changed)
+    cancelling = Property(bool, lambda self: self._cancelling, notify=progressChanged)
 
     # Lazily constructed service facades share this session owner. QML never
     # keeps an alternative mutable copy of review or operation state.
@@ -845,6 +856,7 @@ class QuickBackend(QObject):
         self._diagnostics.open_logs()
 
     def _refresh(self) -> None:
+        self._batch = None
         group = self._group()
         visible = {source.file_id for source in group.group.files} if group is not None else set()
         self._selected = tuple(file_id for file_id in self._selected if file_id in visible)
@@ -867,18 +879,15 @@ class QuickBackend(QObject):
         # Single-file projection retains complete provider evidence; a wider
         # scope uses the shared aggregate model for mixed and unavailable values.
         self._filename_changes = None
-        ids = self._scope_ids()
-        group = next(
-            (
-                item
-                for item in self.session_state.groups
-                if ids and any(source.file_id == ids[0] for source in item.group.files)
-            ),
-            None,
-        )
-        if group is not None and len(ids) == 1:
+        ids = self._ordered_scope_ids()
+        self._scope_file_ids = ids
+        self._scope_members = frozenset(ids)
+        if len(ids) == 1:
             file_id = ids[0]
-            source = next(source for source in group.group.files if source.file_id == file_id)
+            group, source = next(
+                (group, source) for group in self.session_state.groups
+                for source in group.group.files if source.file_id == file_id
+            )
             reviewed = next((file for file in group.reviewed_files if file.file_id == file_id), None)
             self._review.set_file(source, reviewed, self.session_state.written_files)
         elif ids:
@@ -904,26 +913,29 @@ class QuickBackend(QObject):
 
     @staticmethod
     def _extended(
-        ids: tuple[str, ...], selected: tuple[str, ...], key: str, toggle: bool, extend: bool, anchor: str = ""
-    ) -> tuple[str, ...]:
-        """Apply Ctrl/Shift selection without letting row indices escape the UI."""
+        ids: tuple[str, ...], selected: tuple[str, ...], key: str, toggle: bool, extend: bool, anchor: str
+    ) -> tuple[tuple[str, ...], str]:
+        """Return the new highlight and the stable identity for the next Shift gesture."""
         if key not in ids:
-            return selected
-        if not toggle and not extend:
-            return (key,)
+            return selected, anchor
+
+        # The first Shift move after clearing starts a new range. A retained
+        # navigation focus does not belong to that range.
+        if not selected or (not toggle and not extend):
+            return (key,), key
 
         chosen = set(selected) if toggle else set()
-        if extend and selected:
-            first, last = sorted((ids.index(anchor if anchor in ids else selected[0]), ids.index(key)))
+        if extend:
+            anchor = anchor if anchor in ids else selected[0]
+            first, last = sorted((ids.index(anchor), ids.index(key)))
             chosen.update(ids[first : last + 1])
-        elif toggle and key in chosen:
-            chosen.remove(key)
         else:
-            chosen.add(key)
+            anchor = key
+            chosen.symmetric_difference_update((key,))
 
         # Retain model order after set operations so batch commands and their
         # feedback are deterministic regardless of the user's click order.
-        return tuple(item for item in ids if item in chosen)
+        return tuple(item for item in ids if item in chosen), anchor
 
     @Slot(str, bool, bool)
     def selectGroupExtended(self, key: str, toggle: bool, extend: bool) -> None:
@@ -932,18 +944,18 @@ class QuickBackend(QObject):
 
         if key == "@unsupported":
             self._group_selection = ()
+            self._group_anchor = ""
         elif not any(group.group.group_id == key for group in self.session_state.groups):
             return
         elif toggle or extend:
             groups = tuple(group_id for group_id in self._album_proxy.visible_ids() if group_id != "@unsupported")
-            self._group_selection = self._extended(
+            self._group_selection, self._group_anchor = self._extended(
                 groups, self._group_selection, key, toggle, extend, self._group_anchor,
             )
         else:
             self._group_selection = (key,)
-
-        if not extend or key == "@unsupported":
             self._group_anchor = key
+
         self._focus_group(key)
         self._refresh()
 
@@ -1008,10 +1020,8 @@ class QuickBackend(QObject):
         ids = self._file_proxy.visible_ids()
         if key not in ids:
             return
-        self._selected = self._extended(ids, self._selected, key, toggle, extend, self._file_anchor)
+        self._selected, self._file_anchor = self._extended(ids, self._selected, key, toggle, extend, self._file_anchor)
         self._file_focus = key if key in self._selected else next(reversed(self._selected), "")
-        if not extend:
-            self._file_anchor = key
         self._refresh_review()
 
     @Slot(str, list)
@@ -1103,13 +1113,12 @@ class QuickBackend(QObject):
         if self._edit is not None or field not in MetadataField:
             return
 
-        fields = self._extended(
+        fields, self._field_anchor = self._extended(
             tuple(item.value for item in MetadataField),
             tuple(item.value for item in self._fields),
             field, toggle, extend, self._field_anchor,
         )
-        if not extend:
-            self._field_anchor = field
+
         self._fields = tuple(MetadataField(item) for item in fields)
         self._field = MetadataField(field) if not fields or field in fields else self._fields[0]
         self._publish_field_selection()
@@ -1170,6 +1179,7 @@ class QuickBackend(QObject):
         if not self._is_busy():
             known = {source.file_id for group in self.session_state.groups for source in group.group.files}
             self._included = ids & known
+            self._batch = None
             self._files.set_included_file_ids(self._included)
             self._refresh_review()
 
@@ -1187,7 +1197,7 @@ class QuickBackend(QObject):
         if self._closed or self._is_busy() or self._edit is not None:
             return
 
-        pending = frozenset(self._scope_ids()) - self._included
+        pending = self._scope_members - self._included
         additions, exclusions = self._scope_inclusion(pending)
         if additions:
             self.set_included_file_ids(self._included | additions)
@@ -1313,12 +1323,17 @@ class QuickBackend(QObject):
 
     @Slot(str)
     def reviewAction(self, action: str) -> None:
-        eligible = self.canAcceptSafe if action == "accept_safe_additions" else self._can_edit()
-        if (
-            not eligible
-            or self._edit is not None
-            or action not in {"keep_existing", "clear", "use_candidate", "accept_safe_additions"}
-        ):
+        if self._edit is not None:
+            return
+
+        if action == "use_candidate":
+            eligible = bool(self.canUseCandidate)
+        elif action == "accept_safe_additions":
+            eligible = bool(self.canAcceptSafe)
+        else:
+            eligible = action in {"keep_existing", "clear"} and self._can_edit()
+
+        if not eligible:
             return
 
         ids = self._scope_ids()
@@ -1412,7 +1427,9 @@ class QuickBackend(QObject):
         if pending is None:
             return False
         if self.session_state is not pending[0] or self._is_busy():
-            self.set_status("The review changed. Open the action again to confirm its current scope.")
+            # The stale confirmation closes as well as publishing its warning.
+            self._status = "The review changed. Open the action again to confirm its current scope."
+            self.changed.emit()
             return False
         pending[1]()
         self.changed.emit()
@@ -1446,8 +1463,7 @@ class QuickBackend(QObject):
             if self._pending() and not discard_confirmed:
                 raise ValueError("Confirm discarding the current review choices before scanning again.")
         except (OSError, ValueError) as error:
-            self._status = str(error)
-            self.changed.emit()
+            self.set_status(str(error))
             return False
 
         snapshot = self.session_state
@@ -1543,14 +1559,13 @@ class QuickBackend(QObject):
             self._append_progress_log(message)
 
         if self._cancelling:
-            self.changed.emit()
+            self.progressChanged.emit()
             return
 
         if isinstance(event, (OperationProgress, OperationStageChanged)):
             self._progress_stage = _short_progress_stage(
                 redact_sensitive_text(event.stage.replace("_", " ").capitalize())
             )
-            self._status = self._progress_stage
             self._progress_current = event.current if isinstance(event, OperationProgress) else 0
             self._progress_total = event.total if isinstance(event, OperationProgress) else 0
             self._progress = self._progress_current / self._progress_total if self._progress_total else -1.0
@@ -1564,12 +1579,15 @@ class QuickBackend(QObject):
             self._progress_item = redact_sensitive_text(event.source_path.name)
             if isinstance(event, FileStageChanged):
                 self._progress_stage = event.stage.value.replace("_", " ").capitalize()
-                self._status = self._progress_stage
 
         elif isinstance(event, (FileCompleted, FileFailed)):
             self._progress_item = ""
 
-        self.changed.emit()
+        if isinstance(event, (OperationProgress, OperationStageChanged, FileStageChanged)):
+            self._status = self._progress_stage
+            self.statusChanged.emit()
+
+        self.progressChanged.emit()
 
     def _finish(self, operation_id: str, message: str, *, stage: str = "Completed", failed: bool = False) -> None:
         matches = self._matches(operation_id)
@@ -1618,9 +1636,7 @@ class QuickBackend(QObject):
         message = "Completed."
         accepted = not isinstance(reduced, StateApplicationResult) or reduced.status is ResultApplicationStatus.APPLIED
         if isinstance(result, ScanLibraryResult) and accepted:
-            self._selected = ()
-            self._included = frozenset()
-            self._ensure_group()
+            self._reset_library_selection()
             message = self._scan_summary()
             settings_warning = cast("QuickLibrary", self._facade("library")).remember_root(result.root)
             if settings_warning:

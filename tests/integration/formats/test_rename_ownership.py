@@ -231,7 +231,16 @@ def test_guard_checks_the_final_entry_for_reparse_attributes(tmp_path, monkeypat
     # Exercise rejection without depending on the Windows symlink creation
     # privilege. The guard must read this attribute from the acquired handle.
     attributes = SimpleNamespace(st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
-    monkeypatch.setattr(os, "fstat", lambda fd: attributes)
+    # Only the target file is a simulated reparse point. Other descriptors,
+    # including pytest's output capture file, must keep their real stat fields.
+    target = path.stat()
+    real_fstat = os.fstat
+
+    def stat_entry(descriptor):
+        result = real_fstat(descriptor)
+        return attributes if os.path.samestat(target, result) else result
+
+    monkeypatch.setattr(os, "fstat", stat_entry)
     with pytest.raises(OSError, match="reparse"), windows_file_guard.open_guard(path, for_deletion=deleting):
         pytest.fail("A reparse-point entry acquired a transaction guard.")
     assert flags == [0x00200000]  # FILE_FLAG_OPEN_REPARSE_POINT

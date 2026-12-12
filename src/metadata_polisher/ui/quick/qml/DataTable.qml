@@ -13,6 +13,13 @@ Control {
     property var columnWidths: []
     property var columnTitles: model ? model.columnTitles : []
     property var hiddenColumns: []
+    // Context-dependent omissions must never become saved user preferences.
+    property var inactiveColumns: []
+    readonly property var omittedColumns: hiddenColumns.concat(inactiveColumns)
+    property var leadingColumns: []
+    property int leadingValueColumn: -1
+    property int subtitleColumn: -1
+    property bool showFilenameWithTitle: false
     // Exact preferred widths drive responsive ordering. The TableView's
     // estimated content size can vary with whichever columns are loaded.
     property real preferredVisibleColumnsWidth: 0
@@ -23,13 +30,13 @@ Control {
     property var appliedColumnOrder: []
     property int protectedColumn: -1
     property bool compactRows: false
-    property int rowHeight: Math.max(compactRows ? 16 : 29,
-        Math.ceil(textMetrics.height) + (compactRows ? 2 : 8))
-    property int headerHeight: Math.max(compactRows ? 20 : 22,
-        Math.ceil(textMetrics.height) + 6)
+    property int rowHeight: subtitleColumn >= 0 && !compactRows
+        ? Math.max(metrics.trackRowHeight, Math.ceil(textMetrics.height) * 2 + 6)
+        : Math.max(31, Math.ceil(textMetrics.height) + 8)
+    property int headerHeight: Math.max(29, Math.ceil(textMetrics.height) + 8)
     property bool gridLines: true
     property bool headerBold: false
-    property int headerAlignment: Qt.AlignHCenter
+    property int headerAlignment: Qt.AlignLeft
     property bool stretchLastColumn: false
     property bool inclusionColumn: false
     property bool canToggleInclusion: inclusionColumn
@@ -52,11 +59,9 @@ Control {
     readonly property real minimumTableHeight: headerHeight + rowHeight + horizontalScrollBarHeight + 2
     readonly property real deviceScale: Screen.devicePixelRatio || 1
 
-    // The native Windows palette can make midlight identical to the base.
-    // Blend the text colour instead so the legacy grid remains visible in
-    // both light and dark palettes, without fixing it to a particular grey.
-    readonly property color gridColour: Qt.tint(palette.base,
-        Qt.rgba(palette.text.r, palette.text.g, palette.text.b, 0.15))
+    UiMetrics { id: metrics }
+    AppTheme { id: theme; target: root }
+    readonly property color gridColour: theme.divider
 
     signal rowSelected(string stableId, bool toggle, bool extend)
     signal cellActivated(string stableId, string value, int column)
@@ -99,7 +104,7 @@ Control {
     }
 
     onCurrentRowChanged: Qt.callLater(revealCurrentRow)
-    onHiddenColumnsChanged: {
+    onOmittedColumnsChanged: {
         if (table) table.forceLayout();
         Qt.callLater(updatePreferredVisibleColumnsWidth);
     }
@@ -109,7 +114,8 @@ Control {
     }
     onColumnOrderChanged: Qt.callLater(applyColumnOrder)
     onStretchColumnsChanged: { if (table) table.forceLayout(); }
-    onWidthChanged: { if (table && (stretchLastColumn || stretchColumns.length)) table.forceLayout(); }
+    onWidthChanged: { if (table && (stretchLastColumn || stretchColumns.length || leadingColumns.length)) table.forceLayout(); }
+    onLeadingColumnsChanged: { if (table) table.forceLayout(); }
     onRowHeightChanged: { if (table) table.forceLayout(); }
 
     Component.onCompleted: Qt.callLater(applyColumnOrder)
@@ -184,6 +190,8 @@ Control {
         let total = 0;
 
         for (let column = 0; column < columnTitles.length; column++) {
+            // Keep the breakpoint stable when an empty comparison column
+            // temporarily disappears as the user moves between files.
             if (hiddenColumns.indexOf(column) < 0) {
                 total += preferredColumnWidth(column);
             }
@@ -217,7 +225,7 @@ Control {
         let flexible = [];
 
         for (let other = 0; other < columnTitles.length; other++) {
-            if (hiddenColumns.indexOf(other) >= 0) {
+            if (omittedColumns.indexOf(other) >= 0) {
                 continue;
             }
 
@@ -239,6 +247,25 @@ Control {
         return preferredColumnWidth(column) + share;
     }
 
+    // Fit the identifying columns before the vertical scrollbar. Constrain the
+    // viewport only: restoring a wider window must recover the user's widths.
+    function leadingWidth(column) {
+        const available = Math.floor(table.width - metrics.scrollBarThickness);
+        if (available <= 0 || !leadingColumns.includes(column)) return -1;
+
+        const limit = Math.floor(available * 0.30);
+        let remaining = available;
+        for (const key of leadingColumns) {
+            if (key === leadingValueColumn || omittedColumns.includes(key)) continue;
+            const fixed = Math.min(limit, preferredColumnWidth(key));
+            if (key === column) return fixed;
+            remaining -= fixed;
+        }
+
+        const value = stretchColumns.includes(column) ? stretchedValueWidth(column) : preferredColumnWidth(column);
+        return Math.min(value, remaining);
+    }
+
     function storedWidths() {
         let widths = [];
 
@@ -257,40 +284,6 @@ Control {
         table.forceLayout();
     }
 
-    function scrollHorizontally(delta, verticalDelta) {
-        // Cancel the old flick before changing axes: otherwise a horizontal
-        // wheel event during vertical deceleration can be silently discarded.
-        table.cancelFlick();
-        const first = table.originX;
-        const last = first + Math.max(0, table.contentWidth - table.width);
-        table.contentX = Math.max(first, Math.min(last, table.contentX + delta));
-
-        // One touchpad event may carry both axes. Once this handler accepts
-        // it, retain the accompanying vertical distance rather than dropping
-        // half of a diagonal gesture. Keyboard calls supply no vertical part.
-        if (verticalDelta) {
-            const top = table.originY;
-            const bottom = top + Math.max(0, table.contentHeight - table.height);
-            table.contentY = Math.max(top, Math.min(bottom, table.contentY + verticalDelta));
-        }
-    }
-
-    function openColumnMenu() {
-        // Keep recovery available when every column is hidden. A keyboard
-        // invocation uses the fixed header edge, never the pointer position.
-        headerMenu.popup(root, 0, root.headerHeight);
-
-        for (let index = 0; index < headerMenu.count; index++) {
-            const item = headerMenu.itemAt(index);
-
-            if (item && item.visible && item.enabled) {
-                headerMenu.currentIndex = index;
-                item.forceActiveFocus();
-                break;
-            }
-        }
-    }
-
     Keys.onPressed: function(event) {
         const control = Boolean(event.modifiers & Qt.ControlModifier);
         const extend = Boolean(event.modifiers & Qt.ShiftModifier);
@@ -299,7 +292,7 @@ Control {
 
         if (event.key === Qt.Key_Menu
                 || (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier)) {
-            root.openColumnMenu();
+            tableNav.openColumnMenu(headerMenu, root);
             event.accepted = true;
             return;
         }
@@ -322,12 +315,12 @@ Control {
             Qt.callLater(root.revealCurrentRow);
             event.accepted = true;
         } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
-            root.scrollHorizontally((event.key === Qt.Key_Left ? -1 : 1) * root.rowHeight * 3);
+            tableNav.scroll((event.key === Qt.Key_Left ? -1 : 1) * root.rowHeight * 3);
             event.accepted = true;
         } else if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
             // A plain boundary key follows the current row across its columns;
             // Ctrl supplies the separate first/last-row operation above.
-            root.scrollHorizontally(event.key === Qt.Key_Home ? -table.contentWidth : table.contentWidth);
+            tableNav.scroll(event.key === Qt.Key_Home ? -table.contentWidth : table.contentWidth);
             event.accepted = true;
         } else if (event.key === Qt.Key_Space && root.canToggleInclusion) {
             root.toggleInclusionRequested();
@@ -350,8 +343,8 @@ Control {
 
     Rectangle {
         anchors.fill: parent
-        color: palette.window
-        border.color: root.activeFocus ? palette.highlight : palette.mid
+        color: theme.surface
+        border.color: root.activeFocus ? theme.accent : theme.divider
     }
 
     ColumnLayout {
@@ -388,8 +381,7 @@ Control {
                 objectName: "sortHeader" + column
 
                 implicitHeight: root.headerHeight
-                color: palette.button
-                border.color: root.gridColour
+                color: headerHover.hovered && root.sortable ? theme.selection : theme.surface
                 activeFocusOnTab: root.sortable
                 Accessible.role: root.sortable ? Accessible.Button : Accessible.ColumnHeader
                 Accessible.name: display + (sorted
@@ -424,6 +416,7 @@ Control {
                     verticalAlignment: Text.AlignVCenter
                     horizontalAlignment: root.headerAlignment
                     font.bold: root.headerBold
+                    color: headerHover.hovered && theme.highContrast ? theme.selectedText : theme.secondary
                     elide: Text.ElideRight
                 }
 
@@ -442,7 +435,7 @@ Control {
                     anchors.fill: parent
                     visible: headerCell.activeFocus
                     color: "transparent"
-                    border.color: palette.highlight
+                    border.color: theme.accent
                 }
             }
         }
@@ -476,9 +469,12 @@ Control {
                 // Status column cannot inherit a metadata value's saved width.
                 const column = root.logicalColumn(visual);
 
-                if (root.hiddenColumns.indexOf(column) >= 0) {
+                if (root.omittedColumns.includes(column)) {
                     return 0;
                 }
+
+                const leading = root.leadingWidth(column);
+                if (leading >= 0) return leading;
 
                 if (root.stretchColumns.indexOf(column) >= 0) {
                     return root.stretchedValueWidth(column);
@@ -486,7 +482,7 @@ Control {
 
                 let lastVisual = root.columnTitles.length - 1;
 
-                while (lastVisual >= 0 && root.hiddenColumns.indexOf(root.logicalColumn(lastVisual)) >= 0) {
+                while (lastVisual >= 0 && root.omittedColumns.includes(root.logicalColumn(lastVisual))) {
                     lastVisual--;
                 }
 
@@ -496,7 +492,7 @@ Control {
                     for (let position = 0; position < lastVisual; position++) {
                         const other = root.logicalColumn(position);
 
-                        if (root.hiddenColumns.indexOf(other) < 0) {
+                        if (!root.omittedColumns.includes(other)) {
                             previousWidth += root.preferredColumnWidth(other);
                         }
                     }
@@ -521,6 +517,9 @@ Control {
             }
 
             onRowsChanged: Qt.callLater(root.revealCurrentRow)
+            // Initial layout can shrink the viewport after the model has
+            // positioned its selection. Keep the whole active row clickable.
+            onHeightChanged: Qt.callLater(root.revealCurrentRow)
             onColumnsChanged: Qt.callLater(root.applyColumnOrder)
             onLayoutChanged: Qt.callLater(root.updatePreferredVisibleColumnsWidth)
 
@@ -536,16 +535,21 @@ Control {
             }
             ScrollBar.vertical: AppScrollBar { policy: ScrollBar.AsNeeded; active: true }
 
+            TableNavigation {
+                id: tableNav
+                viewport: table
+                rowHeight: root.rowHeight
+            }
+
+            // Native wheel steps are shorter than one of the two-line rows.
+            // Use the same row units for both axes, including high DPI screens.
             WheelHandler {
-                orientation: Qt.Horizontal
-                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                 target: null
+                orientation: Qt.Vertical
                 onWheel: function(event) {
-                    const distance = event.pixelDelta.x !== 0 ? event.pixelDelta.x
-                        : event.angleDelta.x / 120 * root.rowHeight * 3;
-                    const vertical = event.pixelDelta.y !== 0 ? event.pixelDelta.y
-                        : event.angleDelta.y / 120 * root.rowHeight * 3;
-                    root.scrollHorizontally(-distance, -vertical);
+                    // The horizontal handler already applies both components
+                    // for diagonal gestures.
+                    if (!event.pixelDelta.x && !event.angleDelta.x) tableNav.scrollWheel(event);
                 }
             }
 
@@ -565,15 +569,22 @@ Control {
                 readonly property bool placeholder: Boolean(model.placeholder)
                 readonly property string tooltip: model.tooltip === undefined ? display : model.tooltip
                 readonly property string rowName: String(model.rowLabel ?? stableId)
+                readonly property bool finalChanged: Boolean(model.finalChanged)
+                readonly property bool withFilename: column === root.subtitleColumn && root.showFilenameWithTitle
+                readonly property string subtitle: column !== root.subtitleColumn || root.compactRows ? ""
+                    : withFilename ? rowName : String(model.subtitle ?? "")
                 readonly property bool showInclusion: column === 0 && (root.inclusionColumn || (root.canToggleInclusion && included))
                 Accessible.role: Accessible.Cell
                 Accessible.name: rowName + ", " + root.columnTitles[column] + (display ? ", " + display : "")
+                    + (subtitle && subtitle !== rowName ? ", " + subtitle : "")
                 Accessible.selectable: true
                 Accessible.selected: highlighted
 
                 implicitWidth: 160
                 implicitHeight: root.rowHeight
-                color: highlighted ? palette.highlight : palette.base
+                // A Rectangle can inherit the application palette while its
+                // labels use a style override. Keep cell colours paired.
+                color: highlighted ? theme.selection : theme.base
 
                 Rectangle {
                     anchors.left: parent.left
@@ -587,23 +598,38 @@ Control {
                 Rectangle {
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
-                    anchors.right: parent.right
-                    width: 1
-                    color: root.gridColour
-                    visible: root.gridLines
+                    anchors.left: parent.left
+                    width: 3
+                    color: theme.accent
+                    visible: cell.highlighted && root.visualColumn(cell.column) === 0
                 }
 
-                Label {
-                    anchors.fill: parent
-                    anchors.leftMargin: 8
-                    anchors.rightMargin: 8
+                Column {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
                     visible: !cell.showInclusion
-                    text: cell.display
-                    textFormat: Text.PlainText
-                    color: cell.highlighted ? palette.highlightedText
-                           : cell.placeholder ? palette.placeholderText : palette.text
-                    elide: Text.ElideRight
-                    verticalAlignment: Text.AlignVCenter
+                    Label {
+                        width: parent.width
+                        leftPadding: 8
+                        rightPadding: 8
+                        text: cell.withFilename && root.compactRows ? cell.rowName + "  ·  " + cell.display : cell.display
+                        textFormat: Text.PlainText
+                        font.weight: cell.finalChanged || cell.column === root.subtitleColumn ? Font.DemiBold : Font.Normal
+                        color: cell.highlighted ? theme.selectedText : cell.finalChanged ? theme.accent
+                               : cell.placeholder ? theme.secondary : theme.ink
+                        elide: Text.ElideRight
+                    }
+                    Label {
+                        width: parent.width
+                        leftPadding: 8
+                        rightPadding: 8
+                        visible: text.length > 0
+                        text: cell.subtitle
+                        textFormat: Text.PlainText
+                        color: cell.highlighted && theme.highContrast ? theme.selectedText : theme.secondary
+                        elide: cell.withFilename ? Text.ElideMiddle : Text.ElideRight
+                    }
                 }
 
                 MouseArea {
@@ -665,15 +691,13 @@ Control {
                         x: root.devicePixelLength((inclusionToggle.width - width) / 2)
                         y: root.devicePixelLength((inclusionToggle.height - height) / 2)
                         radius: root.devicePixelLength(2)
-                        color: inclusionToggle.checked
-                            ? inclusionToggle.palette.highlight : inclusionToggle.palette.base
+                        color: inclusionToggle.checked ? theme.accent : theme.base
                         // Fractional display scales can thin a one-device-pixel
                         // stroke unevenly. Use the nearest whole-device-pixel
                         // stroke at least one logical pixel wide on each screen.
                         border.width: Math.ceil(root.deviceScale) / root.deviceScale
-                        border.color: cell.highlighted ? inclusionToggle.palette.highlightedText
-                            : inclusionToggle.checked || inclusionToggle.hovered
-                            ? inclusionToggle.palette.highlight : inclusionToggle.palette.text
+                        border.color: cell.highlighted && theme.highContrast ? theme.accentText
+                            : inclusionToggle.checked || inclusionToggle.hovered ? theme.accent : theme.secondary
                         opacity: inclusionToggle.enabled ? 1 : 0.55
 
                         Shape {
@@ -681,7 +705,7 @@ Control {
                             anchors.fill: parent
                             visible: inclusionToggle.checked
                             ShapePath {
-                                strokeColor: inclusionToggle.palette.highlightedText
+                                strokeColor: theme.accentText
                                 strokeWidth: root.devicePixelLength(2)
                                 fillColor: "transparent"
                                 capStyle: ShapePath.RoundCap
@@ -779,8 +803,8 @@ Control {
 
                 text: modelData
                 checkable: true
-                checked: root.hiddenColumns.indexOf(index) < 0
-                enabled: index !== root.protectedColumn
+                checked: !root.omittedColumns.includes(index)
+                enabled: index !== root.protectedColumn && !root.inactiveColumns.includes(index)
                 onTriggered: {
                     let hidden = root.hiddenColumns.slice();
                     let position = hidden.indexOf(index);

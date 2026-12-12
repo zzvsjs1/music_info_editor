@@ -18,7 +18,6 @@ from metadata_polisher.application.apply import (
 from metadata_polisher.application.apply_summary import ApplySummary, build_apply_summary
 from metadata_polisher.application.changes import ChangeIssueSeverity, RenameDecision
 from metadata_polisher.domain.errors import MediaErrorCode
-from metadata_polisher.domain.metadata import metadata_value
 from metadata_polisher.execution.cancellation import CancellationToken
 from metadata_polisher.execution.events import FileSkipReason, OperationEventSink
 from metadata_polisher.infrastructure.logging_setup import redact_sensitive_text
@@ -50,6 +49,47 @@ class _Confirmation:
     included: frozenset[str]
     request: ApplyBatchRequest
     summary: ApplySummary
+
+
+def _review_blocker(state: SessionState, included: frozenset[str]) -> str:
+    """Explain the first actionable problem in the live batch or a rename draft."""
+    missing = included.difference(reviewed_file_ids(state))
+    if not missing:
+        return ""
+
+    # A previous inclusion can be outside the visible album. Name it explicitly
+    # and prioritise stale files because they cannot be reviewed until rescanned.
+    for group in state.groups:
+        if group.requires_rescan:
+            for source in group.group.files:
+                if source.file_id in missing:
+                    path = format_library_path(source.path, state.root)
+                    return f"{path} needs a rescan. Remove it from the batch or rescan the folder."
+
+    path = next(
+        format_library_path(source.path, state.root)
+        for group in state.groups for source in group.group.files if source.file_id in missing
+    )
+    return f"Open Metadata review for {path} or remove it from the batch."
+
+
+@dataclass(frozen=True)
+class BatchPreview:
+    """A missing review prevents opening the summary. A write blocker belongs in it."""
+
+    summary: ApplySummary
+    missing_review: str
+
+
+def preview_batch(state: SessionState, included: frozenset[str], settings: AppSettings) -> BatchPreview:
+    return BatchPreview(
+        build_apply_summary(
+            scoped_change_sets(state, included),
+            backup_enabled=settings.backup.enabled,
+            report_enabled=settings.reports.enabled,
+        ),
+        _review_blocker(state, included),
+    )
 
 
 class QuickApply(QObject):
@@ -98,6 +138,7 @@ class QuickApply(QObject):
         self._rename_rows: list[dict[str, object]] = []
         self._rename_summary = ""
         self._rename_can_accept = False
+        self._rename_removes_only = False
         self._rename_error = ""
         self._previews_visible = False
         self._preview_rows: list[dict[str, str]] = []
@@ -152,16 +193,14 @@ class QuickApply(QObject):
         if not included:
             return "Tick Include beside the files you want to change."
 
-        state = self._host.session_state
-        if included.issubset(reviewed_file_ids(state)):
-            return ""
+        batch = self._host.included_batch()
+        if batch.missing_review:
+            return batch.missing_review
 
-        if any(file.file_id in included
-               for group in state.groups if group.requires_rescan
-               for file in group.group.files):
-            return "An included album needs a rescan. Remove its files from the batch or rescan the folder."
+        if not batch.summary.write_file_count:
+            return "No changes to apply. Edit the included files or choose a new filename."
 
-        return "Open Metadata review for the included files and choose the changes to apply."
+        return ""
 
     def _summary_text(self) -> str:
         confirmation = self._confirmation
@@ -222,7 +261,7 @@ class QuickApply(QObject):
     renameSummary = Property(str, lambda self: self._rename_summary, notify=changed)
     renameCanAccept = Property(bool, lambda self: self._rename_can_accept and self._idle(), notify=changed)
     renameRemovesOnly = Property(
-        bool, lambda self: self._rename_can_accept and not (self._rename_chosen or self._rename_inclusion),
+        bool, lambda self: self._rename_can_accept and self._rename_removes_only,
         notify=changed,
     )
     renameError = Property(str, lambda self: self._rename_error, notify=changed)
@@ -235,6 +274,11 @@ class QuickApply(QObject):
             return False
 
         host = self._host
+        blocker = self._apply_blocker()
+        if blocker:
+            host.set_status(blocker)
+            return False
+
         state, settings = host.session_state, host.app_settings
         selected = self._included_ids()
         backup_error = settings.backup.directory_error(state.root)
@@ -259,19 +303,14 @@ class QuickApply(QObject):
             rename = change.rename_requested
             final_name = change.rename_preview.new_path.name if rename and change.rename_preview else source.path.name
 
-            # Keep the compact count in the table, but expose the actual fields
-            # and their captured changes in copyable details before a write.
             # Relative paths distinguish same-named tracks in different albums
             # without making the confirmation depend on a machine-specific root.
             fields = ", ".join(FIELD_LABELS[item.field] for item in change.metadata_changes)
 
-            # MetadataChange stores object values, but build_change_set derives
-            # them from these typed snapshots. Read the same fields through the
-            # domain accessor rather than casting arbitrary objects for display.
             field_details = "\n".join(
                 f"{FIELD_LABELS[item.field]}: "
-                f"{format_field_value(metadata_value(source.read_result.metadata, item.field))}"
-                f" → {format_field_value(metadata_value(change.final_metadata, item.field))}"
+                f"{format_field_value(item.old_value, detailed=True)}"
+                f" → {format_field_value(item.new_value, detailed=True)}"
                 for item in change.metadata_changes
             )
             rows.append(
@@ -446,14 +485,14 @@ class QuickApply(QObject):
         if blocked:
             counts.append(f"{len(blocked)} blocked. Untick blocked files or cancel to correct them.")
         self._rename_summary = f"Filename template: {settings.rename.template}\n" + " · ".join(counts)
+        # Validate the whole prospective batch before publishing any draft
+        # decisions. The user may already have ticked files in another album.
         pending = self._rename_chosen | self._rename_inclusion
-        has_writes = any(
-            item.file_id in pending and item.change_set is not None
-            and (item.change_set.rename_requested or item.change_set.metadata_changes)
-            for group in draft.groups for item in group.reviewed_files
-        )
-        self._rename_can_accept = bool(keep or (selected and has_writes)) and not blocked
-        self._rename_error = ""
+        batch = preview_batch(draft, pending, settings)
+        has_writes = batch.summary.write_file_count > 0
+        self._rename_error = batch.missing_review
+        self._rename_can_accept = bool(keep or (selected and has_writes)) and not blocked and not self._rename_error
+        self._rename_removes_only = bool(keep) and not has_writes
         self.changed.emit()
 
     @Slot(result=bool)
@@ -487,8 +526,8 @@ class QuickApply(QObject):
         host.set_included_file_ids(inclusion)
         self.changed.emit()
 
-        if not inclusion:
-            host.set_status("Rename choices removed. No files are included for writing.")
+        if self._rename_removes_only:
+            host.set_status("Rename choices removed. No changes to apply.")
             return True
 
         return self.beginApply()

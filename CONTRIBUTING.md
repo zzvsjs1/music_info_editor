@@ -6,10 +6,10 @@ For a substantial feature or a change to metadata behaviour, open an issue descr
 
 ## Development setup
 
-Use conventional, GIL-enabled CPython 3.14 on Windows. Later Python versions are permitted by the package metadata but need their own verification. From the root of a fresh checkout or unpacked source archive, run the following in PowerShell.
+Use conventional, GIL-enabled CPython 3.15 on Windows. Later Python versions are permitted by the package metadata but need their own verification. From the root of a fresh checkout or unpacked source archive, run the following in PowerShell.
 
 ```powershell
-py -3.14 -m venv .venv
+py -3.15 -m venv .venv
 & .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 & .\.venv\Scripts\python.exe -m metadata_polisher
 ```

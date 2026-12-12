@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, QPoint, QPointF, QRect, Qt
-from PySide6.QtGui import QFont, QFontMetricsF, QGuiApplication, QWindow
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QPalette, QWindow
 from PySide6.QtQuick import QQuickItem, QQuickWindow
 from PySide6.QtTest import QTest
 
@@ -82,6 +82,26 @@ def test_album_rows_and_headers_fit_a_larger_accessibility_font(presentation_sce
 
     assert table.property("rowHeight") >= metrics.height() + 2
     assert table.property("headerHeight") >= metrics.height() + 4
+
+
+def test_primary_action_follows_the_desktop_palette(presentation_scene, qapp, qtbot):
+    window, backend = presentation_scene
+    state = changed_local_session()
+    backend.set_state(state)
+    backend.setIncluded(state.groups[0].group.files[0].file_id, True)
+    apply = _item(window, "applySelectedButton")
+    original = qapp.palette()
+    try:
+        for base, accent, foreground in (("#ffffff", "#0067c0", "#ffffff"), ("#1c2026", "#65b5ff", "#16191e")):
+            palette = QPalette(original)
+            palette.setColor(QPalette.ColorRole.Base, QColor(base))
+            qapp.setPalette(palette)
+            qtbot.wait(60)
+            assert apply.isEnabled()
+            assert apply.property("background").property("color") == QColor(accent)
+            assert apply.property("contentItem").property("color") == QColor(foreground)
+    finally:
+        qapp.setPalette(original)
 
 
 def test_main_actions_remain_inside_a_narrow_window_with_larger_text(presentation_scene, qtbot):

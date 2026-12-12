@@ -109,7 +109,8 @@ ApplicationWindow {
 
             onActivated: function(id) {
                 lookup.selectCandidate(id)
-                lookup.chooseCandidate()
+                if (lookup.canAcceptCandidate)
+                    lookup.chooseCandidate()
             }
 
             onSortRequested: function(key, descending) {
@@ -144,7 +145,7 @@ ApplicationWindow {
 
             ActionButton {
                 text: "Why?"
-                enabled: lookup.canAcceptCandidate
+                enabled: lookup.canExplainCandidate
                 onClicked: lookup.showWhy()
             }
 
@@ -155,6 +156,7 @@ ApplicationWindow {
             ActionButton {
                 objectName: "quickChooseCandidate"
                 text: "Choose"
+                highlighted: true
                 enabled: lookup.canAcceptCandidate
                 onClicked: lookup.chooseCandidate()
             }

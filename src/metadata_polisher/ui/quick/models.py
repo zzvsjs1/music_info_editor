@@ -17,8 +17,9 @@ from PySide6.QtCore import (
 
 from metadata_polisher.domain.metadata import MetadataField
 from metadata_polisher.session.state import UnsupportedSelection
-from metadata_polisher.ui.models.diff_model import PLACEHOLDER_ROLE, MetadataDiffModel
+from metadata_polisher.ui.models.diff_model import FINAL_CHANGED_ROLE, PLACEHOLDER_ROLE, MetadataDiffModel
 from metadata_polisher.ui.models.file_table_model import FileTableModel
+from metadata_polisher.ui.models.group_model import GroupListModel
 
 
 class QuickTableModel(QSortFilterProxyModel):
@@ -29,7 +30,9 @@ class QuickTableModel(QSortFilterProxyModel):
     INCLUDED = IDENTITY + 2
     PLACEHOLDER = IDENTITY + 3
     ROW_LABEL = IDENTITY + 4
+    SUBTITLE = IDENTITY + 5
     sortingChanged = Signal()
+    proposalsChanged = Signal()
 
     def __init__(self, source: QAbstractItemModel, parent: QObject, *, sortable: bool = False) -> None:
         super().__init__(parent)
@@ -43,8 +46,15 @@ class QuickTableModel(QSortFilterProxyModel):
         self.setDynamicSortFilter(False)
         self.setSourceModel(source)
         source.dataChanged.connect(self._source_data_changed)
+        if isinstance(source, MetadataDiffModel):
+            source.modelReset.connect(self.proposalsChanged)
         self._apply_sort()
 
+    def _has_proposals(self) -> bool:
+        source = self.sourceModel()
+        return isinstance(source, MetadataDiffModel) and source.has_proposals
+
+    hasProposals = Property(bool, _has_proposals, notify=proposalsChanged)
     sortingEnabled = Property(bool, lambda self: self._sortable, constant=True)
     sortColumnIndex = Property(int, lambda self: self._sort_column, notify=sortingChanged)
     sortDescending = Property(bool, lambda self: self._sort_descending, notify=sortingChanged)
@@ -128,6 +138,8 @@ class QuickTableModel(QSortFilterProxyModel):
             self.INCLUDED: QByteArray(b"included"),
             self.PLACEHOLDER: QByteArray(b"placeholder"),
             self.ROW_LABEL: QByteArray(b"rowLabel"),
+            self.SUBTITLE: QByteArray(b"subtitle"),
+            FINAL_CHANGED_ROLE: QByteArray(b"finalChanged"),
             Qt.ItemDataRole.ToolTipRole: QByteArray(b"tooltip"),
         }
 
@@ -149,6 +161,20 @@ class QuickTableModel(QSortFilterProxyModel):
 
         if role == self.ROW_LABEL:
             return self.row_label(index.row())
+
+        if role == self.SUBTITLE:
+            # Resolve the sibling in proxy order so sorting keeps each artist
+            # with its title and each review status with its album.
+            if isinstance(self.sourceModel(), FileTableModel) and index.column() == 5:
+                return str(super().data(self.index(index.row(), 6), Qt.ItemDataRole.DisplayRole) or "")
+
+            if isinstance(self.sourceModel(), GroupListModel) and index.column() == 0:
+                return str(super().data(self.index(index.row(), 1), Qt.ItemDataRole.DisplayRole) or "")
+
+            return ""
+
+        if role == FINAL_CHANGED_ROLE:
+            return bool(super().data(index, role))
 
         if role in {self.IDENTITY, self.HIGHLIGHTED}:
             value = super().data(index, Qt.ItemDataRole.UserRole)

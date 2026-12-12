@@ -1,6 +1,6 @@
 # Working on Metadata Polisher
 
-Use [CONTRIBUTING.md](CONTRIBUTING.md) for environment setup, commands and release checks. The supported development target is conventional, GIL-enabled CPython 3.14 on Windows. Application modules named below are under `src/metadata_polisher/`.
+Use [CONTRIBUTING.md](CONTRIBUTING.md) for environment setup, commands and release checks. The supported development target is conventional, GIL-enabled CPython 3.15 on Windows. Application modules named below are under `src/metadata_polisher/`.
 
 ## State and interface
 

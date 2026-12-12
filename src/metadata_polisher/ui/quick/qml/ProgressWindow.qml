@@ -41,7 +41,7 @@ ApplicationWindow {
 
     Connections {
         target: backend
-        function onChanged() {
+        function onProgressChanged() {
             if (backend.busy && !progressWindow.wasBusy) {
                 progressWindow.startedAt = Date.now();
                 progressWindow.elapsedSeconds = 0;

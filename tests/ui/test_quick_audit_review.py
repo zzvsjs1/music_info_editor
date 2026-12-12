@@ -7,11 +7,13 @@ import pytest
 from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtQuick import QQuickItem, QQuickWindow
 
-from metadata_polisher.session.state import GroupSelection, SessionState
+from metadata_polisher.domain.metadata import MetadataField, MetadataSnapshot
+from metadata_polisher.session.state import GroupSelection, SessionState, mark_groups_requires_rescan
 from metadata_polisher.ui.quick.application import create_quick_engine
 from metadata_polisher.ui.quick.backend import QuickBackend
 from tests.ui.helpers import ControlledExecutor, make_group
 from tests.unit.session.test_batch_review import make_batch_session
+from tests.unit.session.test_review_editing import make_local_session, make_selected_session, make_source, proposal
 
 
 @pytest.fixture
@@ -72,6 +74,112 @@ def test_final_confirmation_distinguishes_same_names_and_exposes_actual_changes(
     assert not backend.executor.pending
 
 
+@pytest.mark.parametrize("view", ["single", "batch", "confirmation"])
+def test_multivalue_details_preserve_tag_boundaries(audit_backend, view):
+    # A literal separator must not make the before and after cells identical.
+    source = make_source("one.flac", MetadataSnapshot(artists=("川; 海",)))
+    backend = audit_backend(make_local_session(source, make_source("two.flac")))
+    backend.selectFile(source.file_id, False)
+    backend.selectField("artists")
+    assert backend.beginEdit()
+    assert backend.commitEdit("川\n海")
+    assert backend.review.index(1, 2).data() == '["川; 海"]'
+    assert backend.review.index(1, 4).data() == '["川", "海"]'
+
+    if view == "confirmation":
+        backend.setIncluded(source.file_id, True)
+        assert backend.applyUi.beginApply()
+        assert 'Artists: ["川; 海"] → ["川", "海"]' in backend.applyUi.summaryRows[0]["fieldDetails"]
+    else:
+        if view == "batch":
+            backend.selectAllFiles()
+            assert "File: Album/one.flac" in backend.fieldDetails
+        assert 'Existing: ["川; 海"]' in backend.fieldDetails
+        assert 'Final: ["川", "海"]' in backend.fieldDetails
+
+
+def test_proposal_details_preserve_individual_values_before_acceptance(audit_backend):
+    state = make_selected_session((proposal(MetadataField.ARTISTS, ("One; Two", "Three")),))
+    backend = audit_backend(state)
+    backend.selectAllFiles()
+    backend.selectField("artists")
+
+    assert 'Proposed: ["One; Two", "Three"]' in backend.fieldDetails
+    assert 'Proposal: ["One; Two", "Three"]' in backend.fieldDetails
+
+
+def test_review_exposes_real_proposals_including_mixed_selection(audit_backend):
+    backend = audit_backend(make_batch_session(absent_title_candidate=1))
+    assert backend.review.property("hasProposals") is False
+    backend.selectAllFiles()
+    assert backend.review.property("hasProposals") is True
+    backend.set_state(make_local_session(make_source()))
+    backend.selectAllFiles()
+    assert backend.review.property("hasProposals") is False
+
+
+def test_library_subtitles_follow_sorted_album_and_track_rows(audit_backend):
+    first = make_source("one.flac", MetadataSnapshot(title="A", artists=("Ada", "Bo")))
+    second = make_source("two.flac", MetadataSnapshot(title="B", artists=("Lee",)))
+    backend = audit_backend(make_local_session(first, second))
+    files = backend.files
+    albums = backend.albumModel
+    roles = {bytes(name): key for key, name in files.roleNames().items()}
+    assert b"subtitle" in roles
+    role = roles[b"subtitle"]
+    assert albums.index(0, 0).data(role) == "○ Not searched"
+    assert albums.index(0, 1).data(role) == ""
+    files.sortByColumn(5, True)
+    assert files.index(0, 5).data(role) == "Lee"
+    assert files.index(1, 5).data(role) == "Ada; Bo"
+    assert files.index(1, 6).data(role) == ""
+
+
+def test_final_highlight_tracks_actual_changes_instead_of_manual_decisions(audit_backend):
+    source = make_source("one.flac", MetadataSnapshot(artists=("A; B",)))
+    backend = audit_backend(make_local_session(source, make_source("two.flac")))
+    backend.selectFile(source.file_id, False)
+    backend.selectField("artists")
+    roles = {bytes(name): key for key, name in backend.review.roleNames().items()}
+    assert b"finalChanged" in roles
+    role = roles[b"finalChanged"]
+    assert backend.beginEdit() and backend.commitEdit("A; B")
+    assert backend.review.index(1, 4).data(role) is False
+    assert backend.beginEdit() and backend.commitEdit("A\nB")
+    assert backend.review.index(1, 4).data(role) is True
+    assert backend.review.index(1, 2).data(role) is False
+    backend.selectAllFiles()
+    assert backend.review.index(1, 4).data(role) is True
+    backend.undo()
+    assert backend.review.index(1, 4).data(role) is False
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_rename_checks_previously_included_files_before_publishing_draft(audit_backend, stale):
+    backend = audit_backend(_same_named_files())
+    backend.setIncluded("first", True)
+    if stale:
+        backend.set_state(mark_groups_requires_rescan(backend.session_state, ("first",)))
+
+    backend.selectGroup("second")
+    backend.selectFile("second", False)
+    original = backend.session_state
+    facade = backend.applyUi
+    assert facade.beginRename()
+    assert not facade.renameCanAccept
+    assert "first/01.flac" in facade.renameError
+    assert ("rescan" if stale else "review") in facade.renameError.lower()
+    assert not facade.acceptRename()
+    assert facade.renameVisible and not facade.summaryVisible
+    assert backend.session_state is original and backend.includedFileIds == ["first"]
+    assert not backend.executor.pending
+
+    facade.cancelRename()
+    backend.set_included_file_ids(frozenset())
+    assert facade.beginRename() and not facade.renameError
+    assert facade.acceptRename() and facade.summaryCanApply
+
+
 def test_filename_previews_distinguish_the_same_name_across_albums(audit_backend):
     backend = audit_backend(_same_named_files())
     backend.setReviewScope("library")
@@ -84,7 +192,6 @@ def test_open_filename_review_follows_rename_reservations_when_inclusion_changes
     from metadata_polisher.application.changes import RenameDecision
     from metadata_polisher.infrastructure.settings import RenameSettings
     from metadata_polisher.session.review_editing import set_rename_decision
-    from tests.unit.session.test_review_editing import make_local_session, make_source
 
     sources = (make_source("a.flac"), make_source("b.flac"))
     ids = tuple(file.file_id for file in sources)

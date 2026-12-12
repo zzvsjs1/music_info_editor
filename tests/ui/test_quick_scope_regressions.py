@@ -103,6 +103,83 @@ def test_plain_unsupported_group_selection_clears_old_lookup_targets(make_backen
     assert backend.scopeFileIds == []
 
 
+def test_first_shift_move_after_file_clear_establishes_a_new_anchor(make_backend):
+    backend = make_backend(make_batch_session())
+    first, second, third = (file.file_id for file in backend.session_state.groups[0].group.files)
+    backend.selectFile(third, False)
+    backend.clearSelection()
+    backend.moveFileExtended(1, True)
+    assert backend.selectedFileIds == [first]
+    backend.moveFileExtended(1, True)
+    assert backend.selectedFileIds == [first, second]
+
+
+def test_first_shift_move_after_field_clear_establishes_a_new_anchor(make_backend):
+    backend = make_backend(make_batch_session())
+    backend.selectAllFiles()
+    backend.selectField("composers")
+    backend.clearFieldSelection()
+    backend.moveFieldExtended(1, True)
+    assert backend.selectedFields == ["title"]
+    backend.moveFieldExtended(1, True)
+    assert backend.selectedFields == ["title", "artists"]
+
+
+def test_first_shift_move_after_group_clear_establishes_a_new_anchor(make_backend):
+    groups = tuple(make_group(key, f"file-{key}", key) for key in ("one", "two", "three"))
+    backend = make_backend(replace(make_local_session(), groups=groups, selection=None))
+    backend.selectGroup("three")
+    backend.clearGroupSelection()
+    backend.moveGroup(-1, True)
+    assert backend.selectedGroupIds == ["two"]
+    backend.moveGroup(-1, True)
+    assert backend.selectedGroupIds == ["one", "two"]
+
+
+def test_cleared_album_batch_stays_empty_through_a_field_decision(make_backend):
+    backend = make_backend(make_batch_session())
+    backend.selectAllFiles()
+    backend.clearGroupSelection()
+    backend.selectField("title")
+    backend.reviewAction("keep_existing")
+    assert backend.selectedGroupIds == []
+    assert not backend.lookupUi.canFind
+
+
+def test_use_proposed_requires_a_matching_file_and_field_but_skips_missing_members(make_backend):
+    backend = make_backend(make_batch_session(absent_title_candidate=1))
+    first, second, _third = (file.file_id for file in backend.session_state.groups[0].group.files)
+    backend.selectFile(second, False)
+    backend.selectField("title")
+    backend.selectFieldExtended("artists", True, False)
+    assert not backend.canUseCandidate
+
+    backend.selectAllFiles()
+    backend.selectField("artists")
+    assert not backend.canUseCandidate
+
+    backend.selectField("title")
+    assert backend.canUseCandidate
+    backend.reviewAction("use_candidate")
+    assert "2 affected" in backend.status
+    assert "1 skipped" in backend.status
+    backend.selectFile(second, False)
+    assert backend.review.index(0, 4).data() == "Local second"
+    backend.selectFile(first, False)
+    assert backend.review.index(0, 4).data() == "Candidate 1"
+
+
+def test_use_proposed_excludes_unmapped_track_proposals_in_a_multi_field_selection(make_backend):
+    from tests.unit.session.test_review_editing import make_selected_session, proposal
+
+    state = make_selected_session((proposal(MetadataField.COMPOSERS, ("Composer",)),), mapping_resolved=False)
+    backend = make_backend(state)
+    backend.selectAllFiles()
+    backend.selectField("composers")
+    backend.selectFieldExtended("artists", True, False)
+    assert not backend.canUseCandidate
+
+
 def test_deselected_focused_field_cannot_supply_manual_seed_or_candidate(make_backend):
     backend = make_backend(make_batch_session())
     file_id = backend.session_state.groups[0].group.files[0].file_id

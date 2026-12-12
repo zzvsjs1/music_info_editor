@@ -59,8 +59,8 @@ Control {
     readonly property real rowHeight: Math.max(30, textMetrics.height + metrics.spacingLarge)
     readonly property real headerHeight: Math.max(26, textMetrics.height + metrics.spacing)
     readonly property real horizontalScrollBarHeight: horizontalScrollBar.implicitHeight
-    readonly property color gridColour: Qt.tint(palette.base,
-        Qt.rgba(palette.text.r, palette.text.g, palette.text.b, 0.15))
+    AppTheme { id: theme; target: root }
+    readonly property color gridColour: theme.divider
 
     enum SortKind { TextSort, NumberSort, DurationSort, BooleanSort }
 
@@ -248,24 +248,6 @@ Control {
         }
     }
 
-    function scrollHorizontally(delta, verticalDelta) {
-        // A wheel can change axis while the preceding vertical flick is still
-        // decelerating. Apply the horizontal distance explicitly so that both
-        // the body and its bound header continue moving together.
-        list.cancelFlick();
-        const first = list.originX;
-        const last = first + Math.max(0, list.contentWidth - list.width);
-        list.contentX = Math.max(first, Math.min(last, list.contentX + delta));
-
-        // The accepted event can contain a simultaneous vertical touchpad
-        // distance. Keep both parts within this viewport's scrollable bounds.
-        if (verticalDelta) {
-            const top = list.originY;
-            const bottom = top + Math.max(0, list.contentHeight - list.height);
-            list.contentY = Math.max(top, Math.min(bottom, list.contentY + verticalDelta));
-        }
-    }
-
     function selectRow(index) {
         if (index < 0 || index >= displayRows.length) {
             return;
@@ -284,29 +266,13 @@ Control {
         list.positionViewAtIndex(index, ListView.Contain);
     }
 
-    function openColumnMenu() {
-        // The fixed header remains an anchor even when all data columns are
-        // hidden. Focus the first usable entry so Space can restore a column.
-        columnMenu.popup(root, 0, root.headerHeight);
-
-        for (let index = 0; index < columnMenu.count; index++) {
-            const item = columnMenu.itemAt(index);
-
-            if (item && item.visible && item.enabled) {
-                columnMenu.currentIndex = index;
-                item.forceActiveFocus();
-                break;
-            }
-        }
-    }
-
     function handleKey(event) {
         const page = Math.max(1, Math.floor(list.height / rowHeight));
         let target = currentIndex;
 
         if (event.key === Qt.Key_Menu
                 || (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier)) {
-            openColumnMenu();
+            tableNav.openColumnMenu(columnMenu, root);
             event.accepted = true;
             return;
         }
@@ -314,7 +280,7 @@ Control {
         if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
             // Match the main tables' horizontal step without changing which
             // immutable row Enter, Space or the details panel will act upon.
-            scrollHorizontally((event.key === Qt.Key_Left ? -1 : 1) * rowHeight * 3, 0);
+            tableNav.scroll((event.key === Qt.Key_Left ? -1 : 1) * rowHeight * 3, 0);
             event.accepted = true;
             return;
         }
@@ -396,7 +362,7 @@ Control {
             // Leave unused viewport space in the window surface colour. Data
             // rows keep palette.base so a small result set stays legible.
             color: root.palette.window
-            border.color: root.activeFocus || list.activeFocus ? root.palette.highlight : root.palette.mid
+            border.color: root.activeFocus || list.activeFocus ? theme.accent : theme.divider
             clip: true
 
             Item {
@@ -544,17 +510,10 @@ Control {
                     active: true
                 }
 
-                WheelHandler {
-                    orientation: Qt.Horizontal
-                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                    target: null
-                    onWheel: function(event) {
-                        const distance = event.pixelDelta.x !== 0 ? event.pixelDelta.x
-                            : event.angleDelta.x / 120 * root.rowHeight * 3;
-                        const vertical = event.pixelDelta.y !== 0 ? event.pixelDelta.y
-                            : event.angleDelta.y / 120 * root.rowHeight * 3;
-                        root.scrollHorizontally(-distance, -vertical);
-                    }
+                TableNavigation {
+                    id: tableNav
+                    viewport: list
+                    rowHeight: root.rowHeight
                 }
 
                 delegate: Rectangle {
@@ -563,7 +522,7 @@ Control {
                     required property int index
                     width: root.totalWidth
                     height: root.rowHeight
-                    color: root.currentIndex === index ? root.palette.highlight : root.palette.base
+                    color: root.currentIndex === index ? theme.selection : root.palette.base
 
                     MouseArea {
                         anchors.fill: parent
@@ -612,12 +571,14 @@ Control {
                                     anchors.fill: parent
                                     anchors.margins: metrics.spacingSmall
                                     visible: !cell.modelData.checkable && !cell.modelData.custom
-                                    text: String(row.modelData[cell.modelData.key] ?? "")
+                                    // Rows are one line. Keep the original line breaks
+                                    // in the copyable details panel and tooltip.
+                                    text: String(row.modelData[cell.modelData.key] ?? "").replace(/\r?\n/g, "  ·  ")
                                     textFormat: Text.PlainText
                                     elide: Text.ElideMiddle
                                     verticalAlignment: Text.AlignVCenter
                                     color: root.currentIndex === row.index
-                                        ? root.palette.highlightedText : root.palette.text
+                                        ? theme.selectedText : root.palette.text
                                     ToolTip.visible: hover.hovered
                                     ToolTip.text: String(row.modelData[cell.modelData.detailKey || cell.modelData.key] ?? "")
                                     HoverHandler { id: hover }

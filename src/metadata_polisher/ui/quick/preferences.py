@@ -30,7 +30,7 @@ class QuickLayout(QObject):
         )
 
     albumWidth = Property(
-        int, lambda self: self._ui.horizontal_sizes[0] if self._ui.horizontal_sizes else 300, notify=changed
+        int, lambda self: self._ui.horizontal_sizes[0] if self._ui.horizontal_sizes else 0, notify=changed
     )
 
     @Slot(int)
