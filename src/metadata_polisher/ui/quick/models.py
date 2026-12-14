@@ -17,9 +17,19 @@ from PySide6.QtCore import (
 
 from metadata_polisher.domain.metadata import MetadataField
 from metadata_polisher.session.state import UnsupportedSelection
-from metadata_polisher.ui.models.diff_model import FINAL_CHANGED_ROLE, PLACEHOLDER_ROLE, MetadataDiffModel
-from metadata_polisher.ui.models.file_table_model import FileTableModel
-from metadata_polisher.ui.models.group_model import GroupListModel
+from metadata_polisher.ui.models.diff_model import (
+    FINAL_CHANGED_ROLE,
+    PLACEHOLDER_ROLE,
+    TAG_VALUES_ROLE,
+    MetadataDiffModel,
+)
+from metadata_polisher.ui.models.file_table_model import (
+    STATUS_ACCENT_ROLE,
+    STATUS_LABEL_ROLE,
+    TRACK_NUMBER_ROLE,
+    FileTableModel,
+)
+from metadata_polisher.ui.models.group_model import ALBUM_DETAILS_ROLE, GroupListModel
 
 
 class QuickTableModel(QSortFilterProxyModel):
@@ -140,6 +150,11 @@ class QuickTableModel(QSortFilterProxyModel):
             self.ROW_LABEL: QByteArray(b"rowLabel"),
             self.SUBTITLE: QByteArray(b"subtitle"),
             FINAL_CHANGED_ROLE: QByteArray(b"finalChanged"),
+            TAG_VALUES_ROLE: QByteArray(b"tagValues"),
+            ALBUM_DETAILS_ROLE: QByteArray(b"albumDetails"),
+            STATUS_LABEL_ROLE: QByteArray(b"statusLabel"),
+            STATUS_ACCENT_ROLE: QByteArray(b"statusAccent"),
+            TRACK_NUMBER_ROLE: QByteArray(b"trackNumber"),
             Qt.ItemDataRole.ToolTipRole: QByteArray(b"tooltip"),
         }
 
@@ -175,6 +190,11 @@ class QuickTableModel(QSortFilterProxyModel):
 
         if role == FINAL_CHANGED_ROLE:
             return bool(super().data(index, role))
+
+        if role == STATUS_ACCENT_ROLE and isinstance(self.sourceModel(), MetadataDiffModel):
+            # A manual edit can leave the final tag unchanged. Use the actual
+            # change flag from Final instead of inferring one from the label.
+            return index.column() == 1 and bool(super().data(self.index(index.row(), 4), FINAL_CHANGED_ROLE))
 
         if role in {self.IDENTITY, self.HIGHLIGHTED}:
             value = super().data(index, Qt.ItemDataRole.UserRole)

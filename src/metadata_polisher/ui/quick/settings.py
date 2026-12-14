@@ -50,22 +50,24 @@ Double-click its Final value or press F2 to edit it.</li>
 Edit applies your entry to all highlighted fields in the review scope.</li>
 <li>Clear removes the selected fields. Accept safe suggestions only fills
 missing values with an unambiguous, high-confidence supported suggestion.</li>
-<li>Review filename suggestions separately with Keep filename or Use proposed filename.
-Use Add selected files for the
-files you want to change, then Review &amp; Apply and inspect the final summary.</li>
+<li>Review the Filename section separately. Tick Use proposed filename to rename a
+single file, or untick it to keep the current name. For batches, use the filename actions.</li>
+<li>Choose Include this file or use File actions → Add selected files for a batch.
+Choose Review &amp; Apply and inspect the final summary.</li>
 </ol>
 <p><b>Choose Apply changes in the final confirmation to write the files.</b>
-Until then, use Undo review to reverse a pending review decision.</p>
+Until then, use Undo to reverse a pending review decision.</p>
 <h3>Review scope</h3>
 <p>Selected files means the highlighted tracks. Current group, Included files
 and All library files can contain tracks outside the visible table.
 Check the file and field counts before a batch action.</p>
 <p>Batch full-value details show each file's existing, proposed and final values
 with proposal sources. The final Apply summary identifies files by relative path;
-select a row to inspect its actual before-and-after changes. Open filename previews
+compare Existing and Final by file. Details opens a sortable table with copyable values.
+Choose By file to return to the comparisons. Open filename previews
 follow the current review and refresh as decisions change. The Proposed column
-appears when the review contains suggestions. Quoted lists keep separate tag
-values distinct from a single value containing punctuation.</p>
+appears when the review contains suggestions. Each tag value has its own box,
+so punctuation within a single value remains visible.</p>
 <h3>Table order</h3>
 <p>Click an album, file or secondary-table header to sort; click again to
 reverse direction. Files start in Disc, Track, then File order, using numeric
@@ -73,9 +75,11 @@ positions. A track without a disc number uses disc 1 for ordering; files without
 either number follow in filename order. Right-click a file header and choose
 Disc / track order to restore the default. Selection and inclusion stay with
 their files. Metadata review fields keep their fixed order.</p>
-<p>Short windows move secondary commands into Library actions and File actions.
+<p>Library actions contains Settings, album tools and diagnostics. File actions
+contains selection, inclusion and renaming commands. Right-click a column header
+to show more columns, including Disc, Duration and Format.
 Narrow review tables show Field, Final and Status first; scroll for the original
-and proposed values or open Show full values.</p>
+and proposed values or open Full values.</p>
 <h3>Keyboard reference</h3>
 <p>Ctrl+O: choose folder<br>F5 or Enter in the folder path: scan the folder<br>
 Ctrl+click: toggle a row<br>Shift+click or Shift+Up/Down: select a range<br>

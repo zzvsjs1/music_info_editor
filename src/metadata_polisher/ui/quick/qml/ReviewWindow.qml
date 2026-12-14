@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Templates as T
 import QtQuick.Window
 
 ApplicationWindow {
@@ -13,6 +14,9 @@ ApplicationWindow {
     readonly property bool interactionEnabled: visible && !backend.busy && !backend.editing
                                                && !backend.confirmationVisible && !fullValueDialog.visible
     readonly property bool multiple: backend.scopeFileIds.length > 1 || backend.selectedFields.length > 1
+    readonly property bool singleFile: backend.scopeFileIds.length === 1
+    readonly property bool individualInclusion: singleFile && backend.reviewScope === "selected" && height >= 560
+    readonly property int inset: width < 760 ? 12 : 18
     readonly property bool scanFailed: backend.progressFailed && backend.progressKind === "scan"
     property bool layoutReady: false
     property int retainedWidth: metrics.reviewWidth
@@ -35,8 +39,38 @@ ApplicationWindow {
     minimumHeight: 360
     modality: Qt.NonModal
     visible: backend.reviewVisible
-    color: theme.surface
+    color: theme.base
     AppTheme { id: theme; target: reviewWindow }
+
+    component ReviewCheckBox: T.CheckBox {
+        id: toggle
+        spacing: metrics.controlSpacing
+        padding: metrics.spacingSmall
+        hoverEnabled: true
+        implicitWidth: implicitContentWidth + leftPadding + rightPadding
+        implicitHeight: Math.max(metrics.controlMinimumHeight, Math.max(implicitContentHeight, implicitIndicatorHeight)
+                                 + topPadding + bottomPadding)
+        // Both decisions may be rejected or undone. Let the backend publish
+        // the new check state after it has accepted the command.
+        nextCheckState: function() { return checkState; }
+        indicator: CheckIndicator {
+            control: toggle
+            x: devicePixelLength(toggle.mirrored ? toggle.width - width - toggle.rightPadding : toggle.leftPadding)
+        }
+        contentItem: Label {
+            leftPadding: toggle.mirrored ? 0 : toggle.implicitIndicatorWidth + toggle.spacing
+            rightPadding: toggle.mirrored ? toggle.implicitIndicatorWidth + toggle.spacing : 0
+            verticalAlignment: Text.AlignVCenter
+            color: toggle.enabled ? theme.ink : theme.secondary
+            text: toggle.text
+        }
+        background: Rectangle {
+            radius: 5
+            color: toggle.hovered ? theme.surface : "transparent"
+            border.color: toggle.visualFocus ? theme.accent : "transparent"
+            border.width: 2
+        }
+    }
 
     Component.onCompleted: {
         // Apply screen bounds once. A live Screen binding would reset a user's
@@ -162,21 +196,79 @@ ApplicationWindow {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 9
-        spacing: metrics.spacing
+        spacing: 0
 
-        GridLayout {
+        AppBar {
             Layout.fillWidth: true
-            columns: width >= navigation.implicitWidth + scopeControls.implicitWidth + 20 ? 2 : 1
+            visible: reviewWindow.height >= 620
+            path: backend.libraryLoaded ? backend.rootPath : ""
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: reviewWindow.inset
+            Layout.rightMargin: reviewWindow.inset
+            Layout.minimumHeight: reviewWindow.height < 560 ? 60 : 76
+            spacing: metrics.controlSpacing
+
+            ActionButton {
+                objectName: "returnToLibraryButton"
+                visible: reviewWindow.width >= 760
+                text: "‹  Library"
+                enabled: reviewWindow.interactionEnabled
+                ToolTip.visible: hovered
+                ToolTip.text: "Return to the library and keep review decisions (Escape)."
+                onClicked: backend.closeReview()
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                spacing: 3
+                Label {
+                    Layout.fillWidth: true
+                    text: "Metadata review"
+                    font.pixelSize: reviewWindow.font.pixelSize + 6
+                    font.weight: Font.DemiBold
+                    color: theme.ink
+                    elide: Text.ElideRight
+                }
+                Label {
+                    objectName: "reviewTargetLabel"
+                    Layout.fillWidth: true
+                    text: backend.reviewTargetLabel || "Select files to review their metadata."
+                    textFormat: Text.PlainText
+                    color: theme.secondary
+                    elide: Text.ElideMiddle
+                    ToolTip.visible: targetHover.hovered
+                    ToolTip.text: text + "\n" + backend.reviewScopeLabel
+                    HoverHandler { id: targetHover }
+                }
+            }
+
+            ToolbarSelector {
+                objectName: "reviewScopeCombo"
+                Layout.minimumWidth: implicitWidth
+                model: ["Selected files", "Current group", "Included files", "All library files"]
+                property var keys: ["selected", "group", "included", "library"]
+                currentIndex: keys.indexOf(backend.reviewScope)
+                enabled: reviewWindow.interactionEnabled
+                Accessible.name: "Files to review"
+                onActivated: backend.setReviewScope(keys[currentIndex])
+            }
 
             RowLayout {
                 spacing: metrics.controlSpacing
-                id: navigation
-                Layout.fillWidth: true
+                Layout.leftMargin: metrics.spacingSmall
+                visible: reviewWindow.singleFile && backend.reviewScope === "selected"
 
                 ActionButton {
                     objectName: "previousReviewFileButton"
-                    text: "← Previous"
+                    text: "‹"
+                    implicitWidth: Math.max(42, implicitContentWidth + leftPadding + rightPadding)
+                    Accessible.name: "Previous file"
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Previous file (Alt+Left)"
                     enabled: reviewWindow.interactionEnabled && backend.canNavigate && backend.currentFileRow > 0
                     onClicked: backend.moveFile(-1)
                 }
@@ -187,55 +279,40 @@ ApplicationWindow {
                 }
                 ActionButton {
                     objectName: "nextReviewFileButton"
-                    text: "Next →"
+                    text: "›"
+                    implicitWidth: Math.max(42, implicitContentWidth + leftPadding + rightPadding)
+                    Accessible.name: "Next file"
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Next file (Alt+Right)"
                     enabled: reviewWindow.interactionEnabled && backend.canNavigate
                              && backend.currentFileRow + 1 < backend.files.rowCount()
                     onClicked: backend.moveFile(1)
                 }
-                Item { Layout.fillWidth: true }
             }
-
-            RowLayout {
-                spacing: metrics.controlSpacing
-                id: scopeControls
-                Label { text: "Reviewing:" }
-                AppComboBox {
-                    objectName: "reviewScopeCombo"
-                    implicitContentWidthPolicy: ComboBox.WidestText
-                    Layout.minimumWidth: implicitWidth
-                    model: ["Selected files", "Current group", "Included files", "All library files"]
-                    property var keys: ["selected", "group", "included", "library"]
-                    currentIndex: keys.indexOf(backend.reviewScope)
-                    enabled: reviewWindow.interactionEnabled
-                    Accessible.name: "Files to review"
-                    onActivated: backend.setReviewScope(keys[currentIndex])
-                }
-            }
-        }
-
-        Label {
-            objectName: "reviewTargetLabel"
-            font.pixelSize: reviewWindow.font.pixelSize + 3
-            Layout.fillWidth: true
-            text: backend.reviewTargetLabel || "Select files to review their metadata."
-            textFormat: Text.PlainText
-            font.bold: true
-            elide: Text.ElideMiddle
-            ToolTip.visible: targetHover.hovered
-            ToolTip.text: text
-            HoverHandler { id: targetHover }
         }
 
         AppScrollView {
             id: reviewScroll
             objectName: "reviewScrollArea"
+            property bool revealDiagnostics: false
+            // The footer can expand diagnostics while the viewport is still
+            // showing its first row. Scroll after the layout has grown.
+            onContentHeightChanged: {
+                if (revealDiagnostics) {
+                    revealDiagnostics = false;
+                    contentItem.contentY = Math.max(0, contentHeight - availableHeight);
+                }
+            }
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.minimumHeight: reviewTable.minimumTableHeight
             clip: true
-            // The desktop scrollbar occupies real horizontal space. Reserve
-            // it so wrapped actions never sit underneath its input surface.
-            rightPadding: effectiveScrollBarWidth
+            // Only the field table scrolls horizontally. Allowing the outer
+            // scroll view to add its own horizontal gutter makes the Windows
+            // style recalculate both scrollbar visibilities in a loop.
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            bottomPadding: 0
+            rightPadding: ScrollBar.vertical.size < 1 ? effectiveScrollBarWidth : 0
             contentWidth: availableWidth
 
             ColumnLayout {
@@ -243,54 +320,39 @@ ApplicationWindow {
                 // The table takes spare height. Only genuinely small windows or
                 // expanded details need to scroll the surrounding review content.
                 height: Math.max(reviewScroll.availableHeight, implicitHeight)
-                spacing: metrics.spacingSmall
+                spacing: 0
 
-                GridLayout {
+                // The scope and its exclusions matter when operating on a batch.
+                // For a single local file the title already identifies the target.
+                RowLayout {
                     Layout.fillWidth: true
-                    columns: reviewScroll.availableWidth >= metadataTitle.implicitWidth
-                             + Math.max(safeButton.implicitWidth, safeExplanation.implicitWidth) + 24 ? 2 : 1
-
-                    ColumnLayout {
-                        id: metadataHeading
+                    Layout.leftMargin: reviewWindow.inset
+                    Layout.rightMargin: reviewWindow.inset
+                    Layout.bottomMargin: metrics.spacing
+                    visible: backend.review.hasProposals || backend.reviewScope !== "selected"
+                             || backend.scopeFileIds.length > 1 || reviewTable.compactColumns
+                    Label {
                         Layout.fillWidth: true
-                        spacing: 2
-                        Label {
-                            id: metadataTitle
-                            Layout.fillWidth: true
-                            text: "Metadata fields"
-                            font.bold: true
-                        }
-                        Label {
-                            Layout.fillWidth: true
-                            text: backend.reviewScopeLabel
-                                  + (reviewTable.compactColumns ? " · Final values first" : "")
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
-                            color: theme.secondary
-                        }
+                        text: backend.reviewScopeLabel + (reviewTable.compactColumns ? " · Final values first" : "")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: theme.secondary
                     }
-                    ColumnLayout {
-                        id: safeSuggestions
-                        spacing: 2
-                        ActionButton {
-                            id: safeButton
-                            objectName: "acceptSafeAdditionsButton"
-                            Layout.alignment: Qt.AlignRight
-                            text: "Accept safe suggestions"
-                            enabled: reviewWindow.interactionEnabled && backend.canAcceptSafe
-                            onClicked: backend.reviewAction("accept_safe_additions")
-                        }
-                        Label {
-                            id: safeExplanation
-                            text: "Only confident, non-conflicting additions."
-                            color: theme.secondary
-                        }
+                    ActionButton {
+                        objectName: "acceptSafeAdditionsButton"
+                        text: "Accept safe suggestions"
+                        visible: backend.review.hasProposals
+                        enabled: reviewWindow.interactionEnabled && backend.canAcceptSafe
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Fill only missing values with confident, non-conflicting suggestions."
+                        onClicked: backend.reviewAction("accept_safe_additions")
                     }
                 }
 
                 DataTable {
                     id: reviewTable
                     objectName: "reviewTable"
+                    presentation: DataTable.Review
                     // Preserve readable value widths. On a narrow viewport,
                     // bring the write result and its status next to the field;
                     // Existing and Proposed remain reachable by scrolling.
@@ -307,7 +369,8 @@ ApplicationWindow {
                     inactiveColumns: backend.review.hasProposals ? [] : [3]
                     leadingColumns: compactColumns ? [0, 4, 1] : []
                     leadingValueColumn: 4
-                    stretchColumns: columnWidths[4] > scaledWidths(metrics.reviewColumns)[4] ? [2, 3] : [2, 3, 4]
+                    stretchColumns: columnWidths[4] > scaledWidths(metrics.reviewColumns)[4] ? [2, 3]
+                        : compactColumns || backend.review.hasProposals ? [2, 3, 4] : [0, 2, 4, 1]
                     hiddenColumns: metrics.hiddenReviewColumns
                     protectedColumn: 0
                     emptyText: "Select one or more files to inspect their metadata."
@@ -359,6 +422,9 @@ ApplicationWindow {
                 AppComboBox {
                     objectName: "proposalCombo"
                     Layout.fillWidth: true
+                    Layout.topMargin: metrics.controlSpacing
+                    Layout.leftMargin: reviewWindow.inset
+                    Layout.rightMargin: reviewWindow.inset
                     model: backend.proposalOptions
                     textRole: "label"
                     valueRole: "key"
@@ -370,54 +436,79 @@ ApplicationWindow {
                     onActivated: backend.setProposal(currentValue)
                 }
 
-                Flow {
+                RowLayout {
                     Layout.fillWidth: true
+                    Layout.leftMargin: reviewWindow.inset
+                    Layout.rightMargin: reviewWindow.inset
+                    Layout.topMargin: metrics.controlSpacing
+                    Layout.bottomMargin: metrics.controlSpacing
                     spacing: metrics.controlSpacing
-                    ActionButton {
-                        objectName: "keepExistingButton"
-                        text: "Keep existing"
-                        enabled: reviewWindow.interactionEnabled && backend.canEdit
-                        onClicked: backend.reviewAction("keep_existing")
+
+                    Flow {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        spacing: metrics.controlSpacing
+                        ActionButton {
+                            objectName: "keepExistingButton"
+                            text: "Keep existing"
+                            enabled: reviewWindow.interactionEnabled && backend.canEdit
+                            onClicked: backend.reviewAction("keep_existing")
+                        }
+                        ActionButton {
+                            objectName: "useProposedButton"
+                            text: "Use proposed"
+                            visible: backend.review.hasProposals
+                            highlighted: true
+                            enabled: reviewWindow.interactionEnabled && backend.canUseCandidate
+                            ToolTip.visible: hovered
+                            ToolTip.text: "Use each selected field's proposed value for the files being reviewed."
+                            onClicked: backend.reviewAction("use_candidate")
+                        }
+                        ActionButton {
+                            objectName: "manualValueButton"
+                            text: backend.selectedFieldLabel ? "Edit " + backend.selectedFieldLabel + "…" : "Edit…"
+                            enabled: reviewWindow.interactionEnabled && backend.canEdit
+                            ToolTip.visible: hovered
+                            ToolTip.text: reviewWindow.multiple ? "Set a common value for the selected fields and files."
+                                                              : "Edit the Final value (F2)."
+                            onClicked: backend.beginEdit()
+                        }
+                        ActionButton {
+                            objectName: "moreFieldActionsButton"
+                            text: "More…"
+                            flat: true
+                            enabled: reviewWindow.interactionEnabled && backend.canEdit
+                            onClicked: fieldMenu.popup()
+                        }
+                        ActionButton {
+                            objectName: "undoReviewButton"
+                            text: "Undo"
+                            ToolTip.visible: hovered
+                            ToolTip.text: "Undo review (Ctrl+Z)"
+                            flat: true
+                            enabled: reviewWindow.interactionEnabled && backend.canUndo
+                            onClicked: backend.undo()
+                        }
+                        ActionButton {
+                            id: detailsButton
+                            objectName: "fieldDetailsButton"
+                            text: checked ? "Hide full values" : "Full values"
+                            flat: true
+                            checkable: true
+                            enabled: backend.selectedFields.length > 0
+                        }
                     }
-                    ActionButton {
-                        objectName: "useProposedButton"
-                        text: "Use proposed"
-                        highlighted: true
-                        enabled: reviewWindow.interactionEnabled && backend.canUseCandidate
-                        ToolTip.visible: hovered
-                        ToolTip.text: "Use each selected field's proposed value for the files being reviewed."
-                        onClicked: backend.reviewAction("use_candidate")
-                    }
-                    ActionButton {
-                        objectName: "manualValueButton"
-                        text: "Edit…"
-                        enabled: reviewWindow.interactionEnabled && backend.canEdit
-                        ToolTip.visible: hovered
-                        ToolTip.text: reviewWindow.multiple ? "Set a common value for the selected fields and files."
-                                                          : "Edit the Final value (F2)."
-                        onClicked: backend.beginEdit()
-                    }
-                    ActionButton {
-                        objectName: "moreFieldActionsButton"
-                        text: "More…"
-                        flat: true
-                        enabled: reviewWindow.interactionEnabled && backend.canEdit
-                        onClicked: fieldMenu.popup()
-                    }
-                    ActionButton {
-                        objectName: "undoReviewButton"
-                        text: "Undo review"
-                        flat: true
-                        enabled: reviewWindow.interactionEnabled && backend.canUndo
-                        onClicked: backend.undo()
-                    }
-                    ActionButton {
-                        id: detailsButton
-                        objectName: "fieldDetailsButton"
-                        text: checked ? "Hide full values" : "Show full values"
-                        flat: true
-                        checkable: true
-                        enabled: backend.selectedFields.length > 0
+
+                    // Only one explicitly selected file has an unambiguous
+                    // removal action. Wider scopes retain their additive button.
+                    ReviewCheckBox {
+                        objectName: visible ? "includeReviewScopeButton" : ""
+                        visible: reviewWindow.individualInclusion
+                        text: "Include this file"
+                        readonly property string fileId: backend.scopeFileIds[0] || ""
+                        checked: backend.includedFileIds.includes(fileId)
+                        enabled: reviewWindow.interactionEnabled && (checked || backend.canAddReviewScope)
+                        onClicked: backend.setIncluded(fileId, !checked)
                     }
                 }
 
@@ -442,43 +533,72 @@ ApplicationWindow {
                     }
                 }
 
-                RowLayout {
-                    spacing: metrics.controlSpacing
+                Rectangle {
                     Layout.fillWidth: true
-                    ActionButton {
-                        id: filenameToggle
-                        flat: true
-                        objectName: "filenameSectionButton"
-                        text: checked ? "Hide filename review" : "Show filename review"
-                        checkable: true
-                        checked: backend.reviewVisible && (backend.hasFilenameSuggestion || backend.filenameNeedsAttention)
-                        Accessible.name: (checked ? "Collapse" : "Expand") + " filename review"
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        text: reviewWindow.visible ? backend.filenameSummary : ""
-                        elide: Text.ElideRight
-                        textFormat: Text.PlainText
-                        ToolTip.visible: filenameSummaryHover.hovered
-                        ToolTip.text: text
-                        HoverHandler { id: filenameSummaryHover }
-                    }
+                    implicitHeight: 1
+                    color: theme.divider
                 }
 
-                ColumnLayout {
-                    objectName: "filenameDetails"
+                GridLayout {
                     Layout.fillWidth: true
-                    visible: filenameToggle.checked
-                    spacing: metrics.spacingSmall
+                    Layout.leftMargin: reviewWindow.inset
+                    Layout.rightMargin: reviewWindow.inset
+                    Layout.topMargin: metrics.spacingSmall
+                    Layout.bottomMargin: metrics.controlSpacing
+                    columns: width >= filenameActions.implicitWidth + 230 ? 2 : 1
+                    columnSpacing: metrics.controlSpacing
+                    rowSpacing: metrics.spacingSmall
 
-                    Repeater {
-                        model: reviewWindow.visible ? ["Current: " + (backend.currentFilename || "No files selected"),
-                                "Proposed: " + (backend.proposedFilename || "No suggestion")] : []
-                        delegate: Label {
-                            required property string modelData
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        spacing: 0
+                        RowLayout {
                             Layout.fillWidth: true
-                            text: modelData
+                            ActionButton {
+                                id: filenameToggle
+                                objectName: "filenameSectionButton"
+                                text: "Filename"
+                                leftPadding: 26
+                                font.weight: Font.DemiBold
+                                flat: true
+                                checkable: true
+                                checked: backend.reviewVisible && (backend.hasFilenameSuggestion || backend.filenameNeedsAttention)
+                                Accessible.name: (checked ? "Collapse" : "Expand") + " filename review"
+                                background: Rectangle {
+                                    color: filenameToggle.hovered ? theme.surface : "transparent"
+                                    radius: 5
+                                    border.color: filenameToggle.visualFocus ? theme.accent : "transparent"
+                                    border.width: 2
+                                    Label {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 8
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "›"
+                                        color: theme.secondary
+                                        font.pixelSize: filenameToggle.font.pixelSize + 4
+                                        rotation: filenameToggle.checked ? 90 : 0
+                                    }
+                                }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: !filenameToggle.checked || (reviewWindow.visible && reviewWindow.singleFile && backend.filenameNeedsAttention)
+                                text: reviewWindow.visible ? backend.filenameSummary : ""
+                                color: theme.secondary
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                            }
+                        }
+                        Label {
+                            objectName: "filenameDetails"
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 26
+                            visible: filenameToggle.checked
+                            text: !reviewWindow.visible ? "" : reviewWindow.singleFile
+                                ? backend.currentFilename + " → " + backend.proposedFilename : backend.filenameSummary
                             textFormat: Text.PlainText
+                            color: theme.secondary
                             elide: Text.ElideMiddle
                             ToolTip.visible: filenameHover.hovered
                             ToolTip.text: text
@@ -486,8 +606,46 @@ ApplicationWindow {
                         }
                     }
 
+                    RowLayout {
+                        id: filenameActions
+                        visible: filenameToggle.checked
+                        spacing: metrics.controlSpacing
+                        ActionButton {
+                            id: templateToggle
+                            text: "Details"
+                            Accessible.name: "Filename details"
+                            flat: true
+                            checkable: true
+                        }
+                        ActionButton {
+                            objectName: "renamePreviewsButton"
+                            text: "Previews…"
+                            Accessible.name: "Filename previews"
+                            flat: true
+                            enabled: reviewWindow.interactionEnabled && backend.scopeFileIds.length > 0
+                            onClicked: backend.applyUi.showPreviews()
+                        }
+                        ReviewCheckBox {
+                            objectName: "applyRenameButton"
+                            visible: reviewWindow.singleFile
+                            text: "Use proposed filename"
+                            checked: reviewWindow.visible && backend.renameRequested
+                            enabled: reviewWindow.interactionEnabled && (checked ? backend.canKeepFilename : backend.canRename)
+                            onClicked: backend.renameAction(!checked)
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: reviewWindow.inset
+                    Layout.rightMargin: reviewWindow.inset
+                    visible: filenameToggle.checked
+                    spacing: metrics.spacingSmall
+
                     Flow {
                         Layout.fillWidth: true
+                        visible: !reviewWindow.singleFile
                         spacing: metrics.controlSpacing
                         ActionButton {
                             objectName: "keepFilenameButton"
@@ -496,23 +654,10 @@ ApplicationWindow {
                             onClicked: backend.renameAction(false)
                         }
                         ActionButton {
-                            objectName: "applyRenameButton"
-                            text: "Use proposed filename"
+                            objectName: "useBatchRenameButton"
+                            text: "Use proposed filenames"
                             enabled: reviewWindow.interactionEnabled && backend.canRename
                             onClicked: backend.renameAction(true)
-                        }
-                        ActionButton {
-                            objectName: "renamePreviewsButton"
-                            text: "Filename previews…"
-                            flat: true
-                            enabled: reviewWindow.interactionEnabled && backend.scopeFileIds.length > 0
-                            onClicked: backend.applyUi.showPreviews()
-                        }
-                        ActionButton {
-                            id: templateToggle
-                            text: "Filename details"
-                            flat: true
-                            checkable: true
                         }
                     }
                     Label {
@@ -524,36 +669,27 @@ ApplicationWindow {
                     }
                     Label {
                         Layout.fillWidth: true
+                        Layout.bottomMargin: metrics.controlSpacing
                         text: reviewWindow.visible ? backend.renameValidation : ""
-                        visible: text.length > 0
+                        visible: text.length > 0 && (templateToggle.checked || !reviewWindow.singleFile
+                                 || (reviewWindow.visible && backend.renameHasIssues))
                         textFormat: Text.PlainText
                         wrapMode: Text.WrapAnywhere
                     }
                 }
 
-                RowLayout {
-                    spacing: metrics.controlSpacing
+                Label {
                     Layout.fillWidth: true
-                    ActionButton {
-                        id: diagnosticsToggle
-                        flat: true
-                        objectName: "scanDetailsButton"
-                        text: checked ? "Hide scan details" : "Show scan details"
-                        checkable: true
-                        checked: backend.scanHasWarnings || reviewWindow.scanFailed
-                        Accessible.name: (checked ? "Hide" : "View") + " scan details"
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        text: reviewWindow.scanFailed ? "Scan failed"
-                              : (backend.scanHasWarnings ? "Warning · " : "") + backend.scanSummary
-                        visible: text.length > 0
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        ToolTip.visible: scanHover.hovered
-                        ToolTip.text: text
-                        HoverHandler { id: scanHover }
-                    }
+                    Layout.leftMargin: reviewWindow.inset
+                    Layout.rightMargin: reviewWindow.inset
+                    text: reviewWindow.scanFailed ? "Scan failed"
+                          : (backend.scanHasWarnings ? "Warning · " : "") + backend.scanSummary
+                    visible: diagnosticsToggle.checked || reviewWindow.scanFailed || backend.scanHasWarnings
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    ToolTip.visible: scanHover.hovered
+                    ToolTip.text: text
+                    HoverHandler { id: scanHover }
                 }
                 AppScrollView {
                     objectName: "reviewDiagnostics"
@@ -579,36 +715,78 @@ ApplicationWindow {
         }
 
         // Keep the final action outside the scrolling body at every size.
-        ColumnLayout {
+        Rectangle {
             objectName: "reviewFooter"
             Layout.fillWidth: true
-            spacing: metrics.spacingSmall
+            implicitHeight: Math.max(62, footerActions.implicitHeight + 2 * metrics.controlSpacing)
+            color: theme.surface
 
-            Label {
-                Layout.fillWidth: true
-                text: backend.reviewMessage
-                visible: text.length > 0
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                maximumLineCount: 1
-                ToolTip.visible: statusHover.hovered
-                ToolTip.text: text
-                HoverHandler { id: statusHover }
+            Rectangle {
+                width: parent.width
+                height: 1
+                color: theme.divider
             }
+
             RowLayout {
+                id: footerActions
+                anchors.fill: parent
+                anchors.leftMargin: reviewWindow.inset
+                anchors.rightMargin: reviewWindow.inset
                 spacing: metrics.controlSpacing
-                Layout.fillWidth: true
-                Label {
+
+                ColumnLayout {
                     Layout.fillWidth: true
-                    text: "Changes to apply · " + backend.changesToApplySummary
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    ToolTip.visible: applySummaryHover.hovered
-                    ToolTip.text: text + "\nReview decisions stay in memory until final confirmation."
-                    HoverHandler { id: applySummaryHover }
+                    Layout.minimumWidth: 0
+                    spacing: 2
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: metrics.controlSpacing
+                        Label {
+                            text: backend.includedFileIds.length + " included"
+                            font.weight: Font.DemiBold
+                            color: theme.ink
+                            visible: reviewWindow.width >= 760
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: backend.changesToApplySummary
+                            textFormat: Text.PlainText
+                            color: theme.secondary
+                            elide: Text.ElideRight
+                            ToolTip.visible: applySummaryHover.hovered
+                            ToolTip.text: text + "\nReview decisions stay in memory until final confirmation."
+                            HoverHandler { id: applySummaryHover }
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: backend.reviewMessage
+                        visible: text.length > 0
+                        textFormat: Text.PlainText
+                        color: theme.secondary
+                        elide: Text.ElideRight
+                        maximumLineCount: 1
+                        ToolTip.visible: statusHover.hovered
+                        ToolTip.text: text
+                        HoverHandler { id: statusHover }
+                    }
+                }
+
+                ActionButton {
+                    id: diagnosticsToggle
+                    flat: true
+                    objectName: "scanDetailsButton"
+                    text: reviewWindow.width < 760 ? "Details" : "Scan details"
+                    checkable: true
+                    checked: backend.scanHasWarnings || reviewWindow.scanFailed
+                    Accessible.name: (checked ? "Hide" : "View") + " scan details"
+                    ToolTip.visible: hovered
+                    ToolTip.text: backend.scanSummary
+                    onToggled: reviewScroll.revealDiagnostics = checked
                 }
                 ActionButton {
-                    objectName: "includeReviewScopeButton"
+                    objectName: visible ? "includeReviewScopeButton" : ""
+                    visible: !reviewWindow.individualInclusion
                     text: backend.reviewScope === "selected" ? "Add selected files" : "Add reviewed files"
                     enabled: reviewWindow.interactionEnabled && backend.canAddReviewScope
                     ToolTip.visible: hovered
@@ -620,6 +798,7 @@ ApplicationWindow {
                 ActionButton {
                     objectName: "reviewApplyButton"
                     text: "Review && Apply…"
+                    Layout.minimumWidth: 156
                     Accessible.name: "Review & Apply"
                     highlighted: true
                     enabled: reviewWindow.interactionEnabled && backend.applyUi.canApply

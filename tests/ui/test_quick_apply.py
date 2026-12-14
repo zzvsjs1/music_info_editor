@@ -13,7 +13,7 @@ from metadata_polisher.application.apply import (
     ApplyGroupOutcome,
 )
 from metadata_polisher.application.changes import RenameDecision, build_change_set
-from metadata_polisher.domain.metadata import MetadataField
+from metadata_polisher.domain.metadata import MetadataField, MetadataSnapshot
 from metadata_polisher.domain.review import FieldDecisionKind
 from metadata_polisher.execution.cancellation import OperationCancelledError
 from metadata_polisher.execution.events import FileApplyStatus, FileSkipReason, FileTransactionStage
@@ -120,6 +120,23 @@ def test_summary_cancel_and_highlighting_never_submit(apply_ui):
     assert host.session_state is snapshot
 
 
+def test_summary_presents_each_tag_value_without_splitting_literal_separators(qapp):
+    from tests.unit.session.test_review_editing import make_local_session, make_source
+
+    source = make_source(metadata=MetadataSnapshot(artists=("Mira; Sol",)))
+    state = apply_field_decision(
+        make_local_session(source), "album", source.file_id, MetadataField.ARTISTS,
+        FieldDecisionKind.USE_MANUAL, RenameSettings(), manual_value=("Mira", "Sol"),
+    )
+    host = ApplyHost(state)
+    facade = QuickApply(host, ResultService())
+    assert facade.beginApply()
+    assert facade.summaryRows[0]["changes"] == [
+        {"field": "Artists", "existing": ["Mira; Sol"], "final": ["Mira", "Sol"]},
+    ]
+    assert not host.executor.pending
+
+
 @pytest.fixture
 def competing_renames(qapp):
     from metadata_polisher.session.review_editing import set_rename_decision
@@ -143,6 +160,8 @@ def test_summary_only_reserves_the_included_rename_destinations(competing_rename
     host.set_included_file_ids(frozenset(ids[:1]))
     assert facade.beginApply()
     assert facade.summaryCanApply
+    row = facade.summaryRows[0]
+    assert row["changes"] == [{"field": "Filename", "existing": "a.flac", "final": row["final"]}]
 
 
 def test_unchanged_inclusion_disables_apply_and_explains_why(apply_ui):

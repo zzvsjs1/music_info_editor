@@ -7,10 +7,11 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, QPersisten
 
 from metadata_polisher.application.changes import ChangeSetStatus
 from metadata_polisher.domain.errors import MatchingErrorCode
-from metadata_polisher.domain.metadata import FieldReadState
+from metadata_polisher.domain.metadata import FieldReadState, MetadataField
 from metadata_polisher.session.state import GroupState, SessionState, UnsupportedSelection
 
 GROUP_HEADERS = ("Album", "Status")
+ALBUM_DETAILS_ROLE = Qt.ItemDataRole.UserRole + 13
 
 # These flat models only inspect the parent, so one invalid value can safely
 # represent the root without constructing a Qt object in each default argument.
@@ -39,6 +40,44 @@ class GroupRow:
     title: str
     status: str
     tooltip: str
+    details: str
+
+
+def _track_count(group: GroupState) -> str:
+    count = len(group.group.files)
+    return "1 track" if count == 1 else f"{count} tracks"
+
+
+def album_summary(group: GroupState) -> str:
+    """Only attribute a format or sample rate to the whole album when all tracks agree."""
+    files = group.group.files
+    formats = {source.format_id.upper() for source in files}
+    rates = {source.read_result.stream_info.sample_rate for source in files}
+    parts = [_track_count(group), formats.pop() if len(formats) == 1 else "Mixed formats"]
+
+    if len(rates) == 1 and (rate := rates.pop()):
+        parts.append(f"{rate / 1000:g} kHz")
+
+    return " · ".join(parts)
+
+
+def _album_details(group: GroupState, status: GroupPresentationStatus) -> str:
+    # Give actionable states precedence over the date in the narrow sidebar.
+    if status is not GroupPresentationStatus.NOT_SEARCHED:
+        return f"{status.value} · {_track_count(group)}"
+
+    years = {
+        (source.read_result.metadata.date or "")[:4]
+        if source.read_result.field_states[MetadataField.DATE] is FieldReadState.PRESENT else ""
+        for source in group.group.files
+    }
+
+    if len(years) == 1:
+        year = years.pop()
+        if len(year) == 4 and year.isdecimal():
+            return f"{_track_count(group)} · {year}"
+
+    return _track_count(group)
 
 
 def classify_group(group: GroupState) -> GroupPresentationStatus:
@@ -116,7 +155,7 @@ def classify_group(group: GroupState) -> GroupPresentationStatus:
 
 def _group_row(group: GroupState) -> GroupRow:
     title = group.group.album_title or group.group.files[0].path.parent.name or "Untitled album"
-    status = classify_group(group).value
+    status = classify_group(group)
     tooltip_lines = (
         f"Group: {group.group.group_id}",
         f"Files: {len(group.group.files)}",
@@ -126,8 +165,9 @@ def _group_row(group: GroupState) -> GroupRow:
     return GroupRow(
         group_id=group.group.group_id,
         title=title,
-        status=status,
+        status=status.value,
         tooltip="\n".join(tooltip_lines),
+        details=_album_details(group, status),
     )
 
 
@@ -146,6 +186,7 @@ def _group_rows(state: SessionState) -> tuple[GroupRow, ...]:
             title="Unsupported files",
             status="Not supported yet",
             tooltip=f"Files: {len(state.unsupported_files)}\nNot supported yet",
+            details="Not supported yet",
         ),
     )
 
@@ -195,6 +236,9 @@ class GroupListModel(QAbstractTableModel):
 
         if role == Qt.ItemDataRole.ToolTipRole:
             return row.tooltip
+
+        if role == ALBUM_DETAILS_ROLE:
+            return row.details
 
         if role == Qt.ItemDataRole.UserRole:
             # Album names are neither unique nor immutable; navigation must use

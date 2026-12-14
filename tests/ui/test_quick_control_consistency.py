@@ -50,7 +50,9 @@ def test_review_action_targets_and_gaps_are_not_compressed(scene, qtbot):  # noq
     qtbot.wait(80)
     names = ("keepExistingButton", "useProposedButton", "manualValueButton", "moreFieldActionsButton",
              "undoReviewButton", "fieldDetailsButton")
-    actions = [control(review, name) for name in names]
+    assert not control(review, "useProposedButton").isVisible()
+    actions = [action for name in names if (action := control(review, name)).isVisible()]
+    assert len(actions) == len(names) - 1
 
     for action in actions:
         assert action.height() >= 36, action.objectName()

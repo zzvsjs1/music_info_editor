@@ -458,11 +458,10 @@ class QuickLookup(QObject):
     )
     canChoose = Property(bool, _can_choose, notify=changed)
     canMap = Property(bool, _can_map, notify=changed)
-    providerLabel = Property(
-        str,
-        lambda self: "Lookup provider: " + provider_label(self._host.app_settings.providers.selected_provider_id),
-        notify=changed,
+    providerName = Property(
+        str, lambda self: provider_label(self._host.app_settings.providers.selected_provider_id), notify=changed,
     )
+    providerLabel = Property(str, lambda self: "Lookup provider: " + self.providerName, notify=changed)
     languageChoices = Property(list, _language_choices, notify=changed)
     language = Property(str, _language, notify=changed)
     candidateVisible = Property(bool, lambda self: self._candidate_visible, notify=changed)

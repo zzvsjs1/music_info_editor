@@ -61,7 +61,12 @@ from metadata_polisher.session.state import (
 )
 from metadata_polisher.ui.models import FileTableModel, MetadataDiffModel
 from metadata_polisher.ui.models.diff_model import FIELD_LABELS, format_library_path
-from metadata_polisher.ui.models.group_model import GroupListModel, GroupPresentationStatus, classify_group
+from metadata_polisher.ui.models.group_model import (
+    GroupListModel,
+    GroupPresentationStatus,
+    album_summary,
+    classify_group,
+)
 from metadata_polisher.ui.pending_work import pending_work_summary
 from metadata_polisher.ui.qt_bridge import QtOperationBridge
 from metadata_polisher.ui.quick.diagnostics import QuickDiagnostics
@@ -676,6 +681,7 @@ class QuickBackend(QObject):
     # rows in that collection share the source model's inclusion policy.
     canIncludeFiles = Property(bool, lambda self: self._files.can_add_files(), notify=changed)
     albumModel = Property(QObject, lambda self: self._album_proxy, constant=True)
+    albumCount = Property(int, lambda self: len(self.session_state.groups), notify=changed)
     review = Property(QObject, lambda self: self._review_proxy, constant=True)
 
     # File/group highlighting and write inclusion have separate identities.
@@ -685,6 +691,9 @@ class QuickBackend(QObject):
     currentAlbumTitle = Property(
         str, lambda self: self._album_proxy.row_label(self._current_group_row()), notify=changed,
     )
+    currentAlbumDetails = Property(
+        str, lambda self: album_summary(group) if (group := self._group()) is not None else "", notify=changed,
+    )
     selectedGroupIds = Property(list, lambda self: list(self._group_selection), notify=changed)
     currentGroupRow = Property(int, _current_group_row, notify=changed)
     selectedFileIds = Property(list, lambda self: list(self._selected), notify=changed)
@@ -693,6 +702,9 @@ class QuickBackend(QObject):
     # selectedField is the navigation focus. Only selectedFields authorises
     # editing; an untouched review therefore exposes no actionable field row.
     selectedField = Property(str, lambda self: self._field.value, notify=changed)
+    selectedFieldLabel = Property(
+        str, lambda self: FIELD_LABELS[self._field] if len(self._fields) == 1 else "", notify=changed,
+    )
     selectedFields = Property(list, lambda self: [field.value for field in self._fields], notify=changed)
     currentFileRow = Property(int, _current_file_row, notify=changed)
     currentFileName = Property(str, lambda self: self._file_proxy.row_label(self._current_file_row()), notify=changed)
@@ -738,6 +750,19 @@ class QuickBackend(QObject):
     reviewVisible = Property(bool, lambda self: self._review_visible, notify=changed)
     reviewScope = Property(str, lambda self: self._scope, notify=changed)
     scopeFileIds = Property(list, lambda self: list(self._scope_ids()), notify=changed)
+    renameRequested = Property(
+        bool, lambda self: len(self._scope_ids()) == 1 and any(
+            change.rename_requested for change in self._scope_filename_changes()
+        ),
+        notify=changed,
+    )
+    renameHasIssues = Property(
+        bool, lambda self: bool(self._scope_ids()) and (
+            not self._scope_filename_changes()
+            or any(change.validation.issues for change in self._scope_filename_changes())
+        ),
+        notify=changed,
+    )
     reviewTargetLabel = Property(str, lambda self: self._filename(False, relative=True), notify=changed)
     reviewScopeLabel = Property(str, _review_scope_label, notify=changed)
     reviewMessage = Property(str, _review_message, notify=statusChanged)

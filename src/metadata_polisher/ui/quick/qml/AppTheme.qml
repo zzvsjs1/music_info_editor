@@ -7,17 +7,18 @@ QtObject {
     // each colour. Holding just the Palette object misses that notification.
     required property QtObject target
     readonly property color base: target.palette.base
-    readonly property color ink: target.palette.text
+    readonly property color ink: highContrast ? target.palette.text : dark ? "#ecf1f5" : "#182432"
 
     readonly property bool highContrast: Qt.styleHints.accessibility.contrastPreference === Qt.HighContrast
     readonly property bool dark: base.hslLightness < 0.5
     readonly property color accent: highContrast ? target.palette.highlight : dark ? "#65b5ff" : "#0067c0"
     readonly property color accentText: highContrast ? target.palette.highlightedText : dark ? "#16191e" : "#ffffff"
-    readonly property color selection: highContrast ? accent : blend(base, accent, 0.12)
+    readonly property color selection: highContrast ? accent : blend(base, accent, dark ? 0.22 : 0.10)
     readonly property color selectedText: highContrast ? accentText : ink
-    readonly property color surface: highContrast ? base : blend(base, ink, 0.035)
-    readonly property color divider: highContrast ? ink : blend(base, ink, 0.13)
-    readonly property color secondary: highContrast ? ink : blend(base, ink, 0.68)
+    readonly property color surface: highContrast ? base : dark ? "#20252a" : "#f5f7f9"
+    readonly property color bar: highContrast ? base : dark ? "#252b31" : "#eef2f5"
+    readonly property color divider: highContrast ? ink : dark ? "#37414a" : "#dce3e8"
+    readonly property color secondary: highContrast ? ink : dark ? "#b4c0cb" : "#596775"
 
     function blend(base, ink, amount) {
         return Qt.tint(base, Qt.rgba(ink.r, ink.g, ink.b, amount));

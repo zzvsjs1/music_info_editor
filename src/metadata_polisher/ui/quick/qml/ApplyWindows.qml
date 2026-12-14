@@ -41,13 +41,16 @@ Item {
         id: summaryWindow
         objectName: "applySummaryWindow"
         title: "Review changes before writing"
-        width: Math.min(900, Screen.desktopAvailableWidth - metrics.screenHorizontalMargin)
-        height: Math.min(620, Screen.desktopAvailableHeight - metrics.screenVerticalMargin)
+        width: Math.min(1024, Screen.desktopAvailableWidth - metrics.screenHorizontalMargin)
+        height: Math.min(720, Screen.desktopAvailableHeight - metrics.screenVerticalMargin)
         minimumWidth: 600
         minimumHeight: 420
         modality: Qt.ApplicationModal
         visible: owner.apply.summaryVisible
         onClosing: owner.apply.cancelApply()
+        color: summaryTheme.base
+        property bool tableMode: false
+        AppTheme { id: summaryTheme; target: summaryWindow }
 
         WindowPreferences {
             layout: backend.layoutUi
@@ -57,6 +60,8 @@ Item {
 
         onVisibleChanged: {
             if (visible) {
+                tableMode = false;
+                comparisonList.positionViewAtBeginning();
                 requestActivate();
                 cancelApplyButton.forceActiveFocus();
             }
@@ -73,23 +78,99 @@ Item {
 
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: metrics.windowMargin
-            spacing: metrics.spacing
+            spacing: 0
+
+            AppBar {
+                Layout.fillWidth: true
+                visible: summaryWindow.height >= 600
+                path: backend.rootPath
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 18
+                Layout.rightMargin: 18
+                Layout.minimumHeight: summaryWindow.height >= 600 ? 76 : 62
+                spacing: metrics.controlSpacing
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 3
+                    Label {
+                        Layout.fillWidth: true
+                        text: summaryWindow.title
+                        color: summaryTheme.ink
+                        font.pixelSize: summaryWindow.font.pixelSize + 6
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: owner.apply.summaryCounts
+                        color: summaryTheme.secondary
+                        wrapMode: Text.WordWrap
+                    }
+                }
+
+                ActionButton {
+                    objectName: "summaryViewButton"
+                    text: summaryWindow.tableMode ? "By file" : "Table view"
+                    onClicked: {
+                        if (summaryWindow.tableMode) {
+                            summaryWindow.tableMode = false;
+                            comparisonList.currentIndex = summaryTable.currentIndex;
+                            comparisonList.positionViewAtIndex(comparisonList.currentIndex, ListView.Contain);
+                            comparisonList.forceActiveFocus();
+                        } else if (comparisonList.currentItem) {
+                            comparisonList.detailsRequested(comparisonList.currentItem.modelData.id);
+                        }
+                    }
+                }
+            }
 
             SummaryText {
+                Layout.leftMargin: 18
+                Layout.rightMargin: 18
+                Layout.maximumHeight: Math.max(60, Math.min(192, summaryWindow.height - 420))
+                visible: summaryWindow.tableMode || !owner.apply.summaryCanApply
                 text: owner.apply.summaryText
                 fitContent: true
             }
 
+            ApplySummaryList {
+                id: comparisonList
+                objectName: "summaryComparisons"
+                theme: summaryTheme
+                Layout.fillWidth: true
+                Layout.leftMargin: 18
+                Layout.rightMargin: 18
+                Layout.fillHeight: true
+                visible: !summaryWindow.tableMode
+                model: summaryTable.displayRows
+                onDetailsRequested: function(fileId) {
+                    summaryTable.currentId = fileId;
+                    summaryWindow.tableMode = true;
+                    summaryTable.forceActiveFocus();
+                    Qt.callLater(summaryTable.positionCurrentRow);
+                }
+            }
+
             RowTable {
+                id: summaryTable
                 objectName: "applySummaryFilesTable"
+                visible: summaryWindow.tableMode
                 onRowsChanged: {
                     if (!rows.some(row => String(row.id) === currentId))
                         currentId = rows.length ? String(rows[0].id) : "";
                 }
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.minimumHeight: metrics.diagnosticHeight * 2
+                Layout.leftMargin: 18
+                Layout.rightMargin: 18
+                Layout.topMargin: 6
+                Layout.bottomMargin: 6
+                Layout.minimumHeight: 144
                 rows: owner.apply.summaryRows
                 layout: backend.layoutUi
                 preferenceKey: "ApplySummaryDialog/applySummaryFilesTable"
@@ -102,30 +183,64 @@ Item {
                 ]
             }
 
-            ErrorPanel { text: owner.apply.summaryError }
-
             Label {
                 Layout.fillWidth: true
-                text: "Select a file to inspect its tag changes. Apply changes writes the listed changes to disk."
+                Layout.leftMargin: 18
+                Layout.rightMargin: 18
+                Layout.topMargin: 10
+                Layout.bottomMargin: 14
+                visible: !summaryWindow.tableMode && owner.apply.summaryCanApply
+                text: owner.apply.summaryOptions
+                color: summaryTheme.secondary
                 wrapMode: Text.WordWrap
             }
 
-            RowLayout {
-                Layout.alignment: Qt.AlignRight
+            ErrorPanel {
+                Layout.leftMargin: 18
+                Layout.rightMargin: 18
+                text: owner.apply.summaryError
+            }
 
-                ActionButton {
-                    id: cancelApplyButton
-                    objectName: "cancelApplyButton"
-                    text: "Cancel"
-                    onClicked: owner.apply.cancelApply()
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: Math.max(62, summaryActions.implicitHeight + 16)
+                color: summaryTheme.surface
+                Rectangle {
+                    width: parent.width
+                    height: 1
+                    color: summaryTheme.divider
                 }
 
-                ActionButton {
-                    objectName: "confirmApplyButton"
-                    highlighted: true
-                    text: "Apply changes"
-                    enabled: owner.apply.summaryCanApply
-                    onClicked: owner.apply.confirmApply()
+                RowLayout {
+                    id: summaryActions
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.margins: 18
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: metrics.controlSpacing
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: owner.apply.summaryCanApply ? "Apply changes writes the listed changes to disk."
+                                                        : "Resolve the issues above before applying."
+                        color: summaryTheme.secondary
+                        wrapMode: Text.WordWrap
+                    }
+
+                    ActionButton {
+                        id: cancelApplyButton
+                        objectName: "cancelApplyButton"
+                        text: "Cancel"
+                        onClicked: owner.apply.cancelApply()
+                    }
+
+                    ActionButton {
+                        objectName: "confirmApplyButton"
+                        highlighted: true
+                        text: "Apply changes"
+                        enabled: owner.apply.summaryCanApply
+                        onClicked: owner.apply.confirmApply()
+                    }
                 }
             }
         }

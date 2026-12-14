@@ -18,6 +18,7 @@ from metadata_polisher.application.apply import (
 from metadata_polisher.application.apply_summary import ApplySummary, build_apply_summary
 from metadata_polisher.application.changes import ChangeIssueSeverity, RenameDecision
 from metadata_polisher.domain.errors import MediaErrorCode
+from metadata_polisher.domain.metadata import FieldValue, Position
 from metadata_polisher.execution.cancellation import CancellationToken
 from metadata_polisher.execution.events import FileSkipReason, OperationEventSink
 from metadata_polisher.infrastructure.logging_setup import redact_sensitive_text
@@ -49,6 +50,17 @@ class _Confirmation:
     included: frozenset[str]
     request: ApplyBatchRequest
     summary: ApplySummary
+
+
+def _summary_value(value: FieldValue | None) -> str | list[str] | None:
+    """Keep tag boundaries and semantic absence intact across the QML boundary."""
+    if isinstance(value, tuple):
+        return list(value)
+
+    if value is None or value == Position() or value == "":
+        return None
+
+    return format_field_value(value)
 
 
 def _review_blocker(state: SessionState, included: frozenset[str]) -> str:
@@ -113,7 +125,7 @@ class QuickApply(QObject):
         # A confirmation captures the precise session, settings and inclusion
         # membership shown to the user. Presentation rows cannot authorise work.
         self._confirmation: _Confirmation | None = None
-        self._summary_rows: list[dict[str, str]] = []
+        self._summary_rows: list[dict[str, object]] = []
         self._summary_error = ""
 
         # Keep operation receipts after closing their window so results can be
@@ -202,6 +214,27 @@ class QuickApply(QObject):
 
         return ""
 
+    def _summary_counts(self) -> str:
+        if self._confirmation is None:
+            return ""
+
+        summary = self._confirmation.summary
+        noun = "file" if summary.file_count == 1 else "files"
+        renames = "rename" if summary.rename_count == 1 else "renames"
+        return (
+            f"{summary.write_file_count} of {summary.file_count} {noun} will change"
+            f" · {summary.rename_count} {renames}"
+        )
+
+    def _summary_options(self) -> str:
+        if self._confirmation is None:
+            return ""
+
+        summary = self._confirmation.summary
+        backup = "On" if summary.backup_enabled else "Off"
+        report = "On" if summary.report_enabled else "Off"
+        return f"Permanent backup: {backup} · JSON report: {report}"
+
     def _summary_text(self) -> str:
         confirmation = self._confirmation
 
@@ -209,8 +242,7 @@ class QuickApply(QObject):
             return ""
 
         summary = confirmation.summary
-        noun = "file" if summary.file_count == 1 else "files"
-        lines = [f"Changes in {summary.write_file_count} of {summary.file_count} included {noun}"]
+        lines = [self._summary_counts()]
 
         for label, fields in (
             ("Add", summary.additions),
@@ -221,11 +253,7 @@ class QuickApply(QObject):
                 counts = ", ".join(f"{FIELD_LABELS[item.field]} ({item.count})" for item in fields)
                 lines.append(f"{label}: {counts}")
 
-        if summary.rename_count:
-            lines.append(f"Filenames to change: {summary.rename_count}")
-
-        lines.append(f"Permanent backup: {'On' if summary.backup_enabled else 'Off'}"
-                     f" · JSON report: {'On' if summary.report_enabled else 'Off'}")
+        lines.append(self._summary_options())
 
         if summary.blocking_issues:
             paths = {row["id"]: row["file"] for row in self._summary_rows}
@@ -244,6 +272,8 @@ class QuickApply(QObject):
         str, lambda self: self._apply_blocker() or "Review changes for the included files (Ctrl+Enter).", notify=changed
     )
     summaryVisible = Property(bool, lambda self: self._confirmation is not None, notify=changed)
+    summaryCounts = Property(str, _summary_counts, notify=changed)
+    summaryOptions = Property(str, _summary_options, notify=changed)
     summaryText = Property(str, _summary_text, notify=changed)
     summaryRows = Property(list, lambda self: self._summary_rows, notify=changed)
     summaryCanApply = Property(
@@ -296,7 +326,7 @@ class QuickApply(QObject):
             report_enabled=settings.reports.enabled,
         )
         sources = {source.file_id: source for group in state.groups for source in group.group.files}
-        rows = []
+        rows: list[dict[str, object]] = []
 
         for change in changes:
             source = sources[change.file_id]
@@ -313,6 +343,17 @@ class QuickApply(QObject):
                 f" → {format_field_value(item.new_value, detailed=True)}"
                 for item in change.metadata_changes
             )
+            comparisons = [
+                {
+                    "field": FIELD_LABELS[item.field],
+                    "existing": _summary_value(item.old_value),
+                    "final": _summary_value(item.new_value),
+                }
+                for item in change.metadata_changes
+            ]
+            if rename:
+                comparisons.append({"field": "Filename", "existing": source.path.name, "final": final_name})
+
             rows.append(
                 {
                     "id": source.file_id,
@@ -320,6 +361,7 @@ class QuickApply(QObject):
                     "fields": str(len(change.metadata_changes)),
                     "fieldNames": fields or "No tag changes",
                     "fieldDetails": field_details or "No tag changes",
+                    "changes": comparisons,
                     "decision": "Include rename" if rename else "Keep filename",
                     "final": final_name,
                 }
@@ -334,6 +376,7 @@ class QuickApply(QObject):
     @Slot()
     def cancelApply(self) -> None:
         self._confirmation = None
+        self._summary_rows = []
         self._summary_error = ""
         self.changed.emit()
 
@@ -373,6 +416,7 @@ class QuickApply(QObject):
         self._terminal_label = ""
         self._results_visible = False
         self._confirmation = None
+        self._summary_rows = []
         self._result_rows = []
         host.set_status("")
         self.changed.emit()

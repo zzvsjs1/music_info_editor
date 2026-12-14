@@ -24,7 +24,7 @@ ApplicationWindow {
     minimumWidth: Math.min(840, Screen.desktopAvailableWidth - metrics.screenHorizontalMargin)
     minimumHeight: Math.min(580, Screen.desktopAvailableHeight - metrics.screenVerticalMargin)
     title: "Metadata Polisher"
-    color: theme.surface
+    color: theme.base
 
     AppTheme { id: theme; target: window }
 
@@ -71,6 +71,20 @@ ApplicationWindow {
         text: "Clear selection"
         enabled: window.interactionEnabled && backend.selectedFileIds.length > 0
         onTriggered: backend.clearSelection()
+    }
+
+    Action {
+        id: includeFilesAction
+        text: "Add selected files"
+        enabled: window.interactionEnabled && backend.canIncludeFiles && backend.selectedFileIds.length > 0
+        onTriggered: backend.includeSelection(true)
+    }
+
+    Action {
+        id: excludeFilesAction
+        text: "Remove from batch"
+        enabled: window.interactionEnabled && backend.selectedFileIds.length > 0
+        onTriggered: backend.includeSelection(false)
     }
 
     Action {
@@ -148,7 +162,7 @@ ApplicationWindow {
     }
 
     function requestScan() {
-        pendingScanPath = folderPath.text;
+        pendingScanPath = libraryBar.path;
 
         if (backend.hasPendingWork) {
             discardDialog.purpose = "scan";
@@ -161,7 +175,7 @@ ApplicationWindow {
     function restoreLoadedPath() {
         // Browsing assigns a draft imperatively. Restore the binding as well
         // as the text, so a later successful replacement displays its new root.
-        folderPath.text = Qt.binding(function() { return backend.rootPath; });
+        libraryBar.path = Qt.binding(function() { return backend.rootPath; });
     }
 
     onLoadedRootChanged: restoreLoadedPath()
@@ -268,130 +282,54 @@ ApplicationWindow {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: window.compactHeight ? metrics.spacingSmall : 9
-        // At minimum height, decorative margins and section gaps give space to
-        // readable controls. Action groups keep their full shared spacing; the
-        // diagnostic viewport and complete first table row remain available.
-        spacing: window.compactHeight ? metrics.spacingCompact : metrics.spacing
-        RowLayout {
-            spacing: metrics.controlSpacing
+        spacing: 0
+
+        AppBar {
+            id: libraryBar
             Layout.fillWidth: true
-            AppTextField {
-                id: folderPath
-                objectName: "folderPath"
-                Layout.fillWidth: true
-
-                text: backend.rootPath
-                enabled: window.interactionEnabled
-                placeholderText: "Choose a music library folder"
-                selectByMouse: true
-                Accessible.name: "Music folder"
-                onAccepted: window.requestScan()
-            }
-
-            ActionButton {
-                objectName: "browseButton"
-                text: "Browse"
-                highlighted: !backend.libraryLoaded && !folderPath.text.trim().length
-                enabled: window.interactionEnabled
-                onClicked: folderDialog.open()
-            }
-
-            ActionButton {
-                objectName: "scanButton"
-                text: window.loadedRoot.length && folderPath.text.trim() === window.loadedRoot ? "Rescan" : "Scan"
-                highlighted: !backend.libraryLoaded && folderPath.text.trim().length > 0
-                enabled: window.interactionEnabled && folderPath.text.trim().length > 0
-                onClicked: window.requestScan()
-            }
+            editable: true
+            pathEnabled: window.interactionEnabled
+            path: backend.rootPath
+            onAccepted: window.requestScan()
+            actions: [
+                ActionButton {
+                    objectName: "browseButton"
+                    text: "Browse"
+                    flat: !highlighted
+                    highlighted: !backend.libraryLoaded && !libraryBar.path.trim().length
+                    enabled: window.interactionEnabled
+                    onClicked: folderDialog.open()
+                },
+                ActionButton {
+                    objectName: "scanButton"
+                    text: window.loadedRoot.length && libraryBar.path.trim() === window.loadedRoot ? "Rescan" : "Scan"
+                    flat: !highlighted
+                    highlighted: !backend.libraryLoaded && libraryBar.path.trim().length > 0
+                    enabled: window.interactionEnabled && libraryBar.path.trim().length > 0
+                    onClicked: window.requestScan()
+                },
+                ActionButton {
+                    objectName: "groupToolsButton"
+                    flat: true
+                    text: "Library actions"
+                    onClicked: groupMenu.popup(this, 0, height)
+                }
+            ]
         }
 
         Label {
             objectName: "loadedLibraryLabel"
             Layout.fillWidth: true
-            visible: window.loadedRoot.length > 0 && folderPath.text.trim() !== window.loadedRoot
+            visible: window.loadedRoot.length > 0 && libraryBar.path.trim() !== window.loadedRoot
             text: "Loaded library: " + window.loadedRoot
             textFormat: Text.PlainText
+            padding: metrics.spacing
+            leftPadding: 18
             elide: Text.ElideMiddle
             Accessible.name: text
             ToolTip.visible: loadedRootHover.hovered
             ToolTip.text: text
             HoverHandler { id: loadedRootHover }
-        }
-
-        // Wrapping actions retain their full labels when larger desktop fonts
-        // no longer fit a single row. The workspace receives the remaining height.
-        Flow {
-            Layout.fillWidth: true
-            spacing: metrics.controlSpacing
-            ActionButton {
-                objectName: "findSelectedButton"
-                highlighted: !backend.applyUi.canApply
-                text: findSelectedAction.text
-                enabled: findSelectedAction.enabled
-                onClicked: findSelectedAction.trigger()
-            }
-
-            ActionButton {
-                objectName: "findAllIncompleteButton"
-                flat: true
-                text: findAllAction.text
-                visible: !window.compactHeight
-                enabled: findAllAction.enabled
-                onClicked: findAllAction.trigger()
-            }
-
-            ActionButton {
-                objectName: "groupToolsButton"
-                flat: true
-                text: window.compactHeight ? "Library actions" : "Group tools"
-                onClicked: groupMenu.popup()
-            }
-
-            RowLayout {
-                spacing: metrics.controlSpacing
-                visible: !window.compactHeight
-                Label {
-                    text: "Language:"
-                }
-
-                AppComboBox {
-                    objectName: "languageCombo"
-                    Layout.preferredWidth: Math.max(125, implicitWidth)
-                    model: backend.lookupUi.languageChoices
-                    textRole: "label"
-                    valueRole: "value"
-                    currentIndex: indexOfValue(backend.lookupUi.language)
-                    enabled: window.interactionEnabled && backend.groupId.length > 0
-                    Accessible.name: "Metadata language preference"
-                    onActivated: backend.lookupUi.setLanguage(currentValue)
-                }
-            }
-
-            ActionButton {
-                objectName: "settingsButton"
-                flat: true
-                text: settingsAction.text
-                visible: !window.compactHeight
-                enabled: settingsAction.enabled
-                onClicked: settingsAction.trigger()
-            }
-
-            ActionButton {
-                objectName: "diagnosticsButton"
-                flat: true
-                text: diagnosticsAction.text
-                visible: !window.compactHeight
-                enabled: diagnosticsAction.enabled
-                onClicked: diagnosticsAction.trigger()
-            }
-        }
-
-        Label {
-            Layout.fillWidth: true
-            text: backend.providerLabel
-            textFormat: Text.PlainText
-            wrapMode: Text.WordWrap
         }
 
         SplitView {
@@ -400,29 +338,27 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
             orientation: Qt.Horizontal
-            handle: Rectangle { implicitWidth: 7; color: SplitHandle.hovered ? theme.accent : theme.divider }
+            handle: Rectangle {
+                implicitWidth: 1
+                // Keep the divider fine without making it a one-pixel drag target.
+                containmentMask: Item { x: -3; width: 7; height: mainSplitter.height }
+                color: SplitHandle.hovered || SplitHandle.pressed ? theme.accent : theme.divider
+            }
+
             ColumnLayout {
                 id: albumsPane
                 objectName: "albumsPane"
                 SplitView.preferredWidth: metrics.albumPaneWidth
                 SplitView.minimumWidth: 150
-                spacing: window.compactHeight ? metrics.spacingCompact : metrics.spacing
-                Label {
-                    text: "Albums"
-                    font.bold: true
-                    font.pixelSize: window.font.pixelSize + 3
-                    Layout.leftMargin: 9
-                    Layout.topMargin: window.compactHeight ? metrics.spacingCompact : 9
-                }
+                spacing: 0
 
                 DataTable {
                     id: groupTable
                     objectName: "groupTable"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Layout.leftMargin: 9
-                    Layout.rightMargin: 9
-                    Layout.bottomMargin: window.compactHeight ? metrics.spacingCompact : 9
+                    presentation: DataTable.Albums
+                    albumCount: backend.albumCount
                     model: backend.albumModel
                     sortable: backend.albumModel.sortingEnabled
                     sortColumn: backend.albumModel.sortColumnIndex
@@ -453,80 +389,124 @@ ApplicationWindow {
                         albumMenu.popup(groupTable, x, y);
                     }
                 }
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: providerInfo.implicitHeight + 28
+                    color: theme.surface
+                    ColumnLayout {
+                        id: providerInfo
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.margins: 16
+                        spacing: 3
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.bottomMargin: 8
+                            implicitHeight: 1
+                            color: theme.divider
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: "Metadata provider"
+                            color: theme.secondary
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: backend.lookupUi.providerName
+                            color: theme.ink
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                            ToolTip.visible: providerHover.hovered
+                            ToolTip.text: backend.providerLabel
+                            HoverHandler { id: providerHover }
+                        }
+                        ToolbarSelector {
+                            objectName: "languageCombo"
+                            Layout.topMargin: 3
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            model: backend.lookupUi.languageChoices
+                            textRole: "label"
+                            valueRole: "value"
+                            currentIndex: indexOfValue(backend.lookupUi.language)
+                            enabled: window.interactionEnabled && backend.groupId.length > 0
+                            Accessible.name: "Metadata language preference"
+                            ToolTip.visible: hovered
+                            ToolTip.text: "Language: " + displayText
+                            onActivated: backend.lookupUi.setLanguage(currentValue)
+                        }
+                    }
+                }
             }
 
             ColumnLayout {
+                id: filesPane
                 objectName: "filesPane"
                 SplitView.fillWidth: true
                 SplitView.minimumWidth: 430
-                spacing: window.compactHeight ? metrics.spacingCompact : metrics.spacing
-                Label {
-                    text: backend.currentAlbumTitle || "Files"
-                    textFormat: Text.PlainText
-                    font.bold: true
-                    font.pixelSize: window.font.pixelSize + 3
-                    elide: Text.ElideRight
+                spacing: 0
+                RowLayout {
                     Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    Layout.rightMargin: 9
-                    Layout.leftMargin: 9
-                    Layout.topMargin: window.compactHeight ? metrics.spacingCompact : 9
-                }
-
-                Flow {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 9
-                    Layout.rightMargin: 9
+                    Layout.leftMargin: 18
+                    Layout.rightMargin: 18
+                    Layout.preferredHeight: Math.max(implicitHeight + 16, window.compactHeight ? 60 : 76)
                     spacing: metrics.controlSpacing
-                    ActionButton {
-                        objectName: "selectAllFilesButton"
-                        flat: true
-                        text: "Select all"
-                        enabled: window.interactionEnabled && backend.groupId.length > 0 && backend.files.rowCount() > 0
-                        onClicked: backend.selectAllFiles()
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        spacing: 3
+                        Label {
+                            objectName: "albumTitle"
+                            text: backend.currentAlbumTitle || "Files"
+                            textFormat: Text.PlainText
+                            font.weight: Font.DemiBold
+                            font.pixelSize: Math.max(18, window.font.pixelSize + 5)
+                            color: theme.ink
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            ToolTip.visible: truncated && titleHover.hovered
+                            ToolTip.text: text
+                            HoverHandler { id: titleHover }
+                        }
+                        Label {
+                            objectName: "albumDetails"
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            visible: text.length > 0
+                            text: backend.currentAlbumDetails
+                            textFormat: Text.PlainText
+                            color: theme.secondary
+                            elide: Text.ElideRight
+                        }
                     }
 
                     ActionButton {
-                        objectName: "clearFileSelectionButton"
-                        flat: true
-                        text: clearFileSelectionAction.text
-                        visible: !window.compactHeight
-                        enabled: clearFileSelectionAction.enabled
-                        onClicked: clearFileSelectionAction.trigger()
-                    }
-
-                    ActionButton {
-                        objectName: "renameFilesButton"
-                        text: renameFilesAction.text
-                        visible: !window.compactHeight
-                        enabled: renameFilesAction.enabled
-                        onClicked: renameFilesAction.trigger()
+                        objectName: "findSelectedButton"
+                        text: backend.selectedGroupIds.length > 1 ? "Find for selected" : "Find metadata"
+                        Accessible.name: findSelectedAction.text
+                        enabled: findSelectedAction.enabled
+                        ToolTip.visible: hovered
+                        ToolTip.text: findSelectedAction.text + " (Ctrl+L)"
+                        onClicked: findSelectedAction.trigger()
                     }
 
                     ActionButton {
                         objectName: "openReviewButton"
-                        text: "Metadata review…"
+                        text: "Metadata review"
                         enabled: window.interactionEnabled && backend.libraryLoaded
                         onClicked: window.openReview()
-                    }
-
-                    ActionButton {
-                        objectName: "compactFileActionsButton"
-                        flat: true
-                        text: "File actions"
-                        visible: window.compactHeight
-                        enabled: window.interactionEnabled
-                        onClicked: compactFileMenu.popup()
                     }
                 }
 
                 DataTable {
                     id: fileTable
                     objectName: "fileTable"
+                    presentation: DataTable.Files
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Layout.leftMargin: 9
-                    Layout.rightMargin: 9
                     // Keep one complete row available at the supported minimum
                     // window size. Larger windows still give this table all spare
                     // space, with eight rows as the initial preferred viewport.
@@ -597,52 +577,69 @@ ApplicationWindow {
                     onActivateRequested: window.openReview(true)
                 }
 
-                Flow {
-                    id: inclusionActions
+                RowLayout {
                     Layout.fillWidth: true
-                    Layout.leftMargin: 9
-                    Layout.rightMargin: 9
-                    Layout.bottomMargin: window.compactHeight ? metrics.spacingCompact : 9
+                    Layout.leftMargin: 18
+                    Layout.rightMargin: 18
+                    Layout.preferredHeight: 44
                     spacing: metrics.controlSpacing
 
                     Label {
-                        id: selectionScopeLabel
                         objectName: "selectionScopeLabel"
-                        // Short command labels leave room for both counts.
-                        // Wrap the commands if unusually long counts still need it.
-                        readonly property bool actionsFit: implicitWidth + includeSelectedButton.implicitWidth
-                            + excludeSelectedButton.implicitWidth + 2 * inclusionActions.spacing <= inclusionActions.width
-                        width: actionsFit
-                            ? Math.max(0, inclusionActions.width - includeSelectedButton.implicitWidth
-                                - excludeSelectedButton.implicitWidth - 2 * inclusionActions.spacing)
-                            : inclusionActions.width
-                        height: Math.max(includeSelectedButton.implicitHeight, excludeSelectedButton.implicitHeight)
-                        verticalAlignment: Text.AlignVCenter
-                        text: "Highlighted " + backend.selectedFileIds.length + " · Included " + backend.includedFileIds.length
-                        elide: Text.ElideRight
+                        Layout.minimumWidth: 0
+                        Layout.maximumWidth: filesPane.width * 0.42
+                        text: backend.selectedFileIds.length + " highlighted"
+                            + (backend.selectedFileIds.length === 1 ? "  ·  " + backend.currentFileName : "")
+                        textFormat: Text.PlainText
+                        color: theme.secondary
+                        elide: Text.ElideMiddle
                         Accessible.name: text
                         ToolTip.visible: scopeHover.hovered
                         ToolTip.text: text
                         HoverHandler { id: scopeHover }
                     }
-
                     ActionButton {
-                        id: includeSelectedButton
-                        objectName: "includeSelectedButton"
-                        text: window.compactHeight ? "Include" : "Add selected files"
-                        Accessible.name: "Add selected files to the batch"
-                        enabled: window.interactionEnabled && backend.canIncludeFiles && backend.selectedFileIds.length > 0
-                        onClicked: backend.includeSelection(true)
+                        objectName: "compactFileActionsButton"
+                        flat: true
+                        text: "File actions"
+                        enabled: window.interactionEnabled
+                        onClicked: fileActionsMenu.popup(this, 0, 0)
                     }
 
-                    ActionButton {
-                        id: excludeSelectedButton
-                        objectName: "excludeSelectedButton"
-                        flat: true
-                        text: window.compactHeight ? "Remove" : "Remove from batch"
-                        Accessible.name: "Remove selected files from the batch"
-                        enabled: window.interactionEnabled && backend.selectedFileIds.length > 0
-                        onClicked: backend.includeSelection(false)
+                    ToolButton {
+                        id: messages
+                        Layout.minimumWidth: 0
+                        visible: !backend.busy && (backend.reviewMessage.length > 0 || backend.scanHasWarnings)
+                        checkable: true
+                        text: backend.reviewMessage || backend.scanSummary
+                        Accessible.name: (checked ? "Hide details: " : "Show details: ") + text
+                        ToolTip.visible: hovered
+                        ToolTip.text: text
+                        contentItem: Label {
+                            text: messages.checked ? "Hide details" : "Details"
+                            color: theme.accent
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideRight
+                        }
+                        readonly property bool needsAttention: backend.scanHasWarnings || backend.progressFailed
+                        onNeedsAttentionChanged: checked = needsAttention
+                        onTextChanged: checked = needsAttention
+                    }
+                    Label {
+                        objectName: "summaryCountsLabel"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        horizontalAlignment: Text.AlignRight
+                        // Keep feedback visible even if the details panel is
+                        // closed, especially when a command cannot proceed.
+                        text: backend.reviewMessage || (backend.libraryLoaded ? backend.scanSummary : "")
+                        textFormat: Text.PlainText
+                        maximumLineCount: 1
+                        color: theme.secondary
+                        elide: Text.ElideRight
+                        ToolTip.visible: summaryHover.hovered
+                        ToolTip.text: text + "\n" + backend.scanSummary + "\n" + backend.summary
+                        HoverHandler { id: summaryHover }
                     }
                 }
             }
@@ -651,41 +648,10 @@ ApplicationWindow {
         RowLayout {
             spacing: metrics.controlSpacing
             Layout.fillWidth: true
-            Layout.minimumHeight: metrics.controlMinimumHeight
-            Label {
-                objectName: "summaryCountsLabel"
-                Layout.maximumWidth: window.width * (messages.visible || backend.busy ? 0.42 : 1)
-                Layout.minimumWidth: 0
-                text: backend.summary
-                color: theme.secondary
-                elide: Text.ElideRight
-                ToolTip.visible: summaryHover.hovered
-                ToolTip.text: text
-                HoverHandler { id: summaryHover }
-            }
-
-            ToolButton {
-                id: messages
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                visible: !backend.busy && (backend.reviewMessage.length > 0 || backend.scanHasWarnings)
-                checkable: true
-                text: backend.reviewMessage || backend.scanSummary
-                Accessible.name: (checked ? "Hide details: " : "Show details: ") + text
-                ToolTip.visible: hovered
-                ToolTip.text: text
-                contentItem: Label {
-                    text: (messages.checked ? "Hide details" : "Details") + "  ·  " + messages.text
-                    textFormat: Text.PlainText
-                    verticalAlignment: Text.AlignVCenter
-                    maximumLineCount: 1
-                    elide: Text.ElideRight
-                }
-                readonly property bool needsAttention: backend.scanHasWarnings || backend.progressFailed
-                onNeedsAttentionChanged: checked = needsAttention
-                onTextChanged: checked = needsAttention
-            }
-            Item { Layout.fillWidth: true; visible: !messages.visible }
+            Layout.leftMargin: 18
+            Layout.rightMargin: 18
+            visible: backend.busy
+            Item { Layout.fillWidth: true }
 
             ToolButton {
                 id: progressButton
@@ -729,8 +695,6 @@ ApplicationWindow {
             Layout.minimumHeight: implicitHeight
             Layout.preferredHeight: implicitHeight
             Layout.maximumHeight: implicitHeight
-            // Keep routine updates on the same line as the counts. Users can
-            // expand and copy the full message without opening a new window.
             implicitHeight: Math.ceil(statusMetrics.height) * (window.compactHeight ? 1 : 2)
                 + statusText.topPadding + statusText.bottomPadding + 2
             visible: messages.visible && messages.checked
@@ -753,36 +717,58 @@ ApplicationWindow {
             }
         }
 
-        RowLayout {
-            spacing: metrics.controlSpacing
+        Rectangle {
             Layout.fillWidth: true
-            Label {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                text: backend.libraryLoaded ? backend.applyUi.guidance : ""
-                wrapMode: window.compactHeight ? Text.NoWrap : Text.WordWrap
-                elide: window.compactHeight ? Text.ElideRight : Text.ElideNone
-                Accessible.name: text
-                ToolTip.visible: guidanceHover.hovered
-                ToolTip.text: text
-                HoverHandler { id: guidanceHover }
+            implicitHeight: Math.max(62, batchActions.implicitHeight + 16)
+            color: theme.surface
+            Rectangle {
+                width: parent.width
+                height: 1
+                color: theme.divider
             }
+            RowLayout {
+                id: batchActions
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.margins: 18
+                spacing: metrics.controlSpacing
+                Label {
+                    visible: backend.libraryLoaded
+                    text: backend.includedFileIds.length + " included"
+                    font.weight: Font.DemiBold
+                    font.pixelSize: window.font.pixelSize + 1
+                    color: theme.ink
+                }
+                Label {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: !backend.libraryLoaded ? "Choose a folder to get started."
+                        : backend.applyUi.canApply ? backend.changesToApplySummary : backend.applyUi.guidance
+                    color: theme.secondary
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    ToolTip.visible: guidanceHover.hovered
+                    ToolTip.text: text
+                    HoverHandler { id: guidanceHover }
+                }
+                ActionButton {
+                    objectName: "applyResultsButton"
+                    text: "Apply results…"
+                    visible: backend.applyUi.hasResults
+                    enabled: backend.applyUi.hasResults
+                    onClicked: backend.applyUi.showResults()
+                }
 
-            ActionButton {
-                objectName: "applyResultsButton"
-                text: "Apply results…"
-                visible: backend.applyUi.hasResults
-                enabled: backend.applyUi.hasResults
-                onClicked: backend.applyUi.showResults()
-            }
-
-            ActionButton {
-                objectName: "applySelectedButton"
-                highlighted: true
-                text: "Review && Apply…"
-                Accessible.name: "Review & Apply"
-                enabled: window.interactionEnabled && backend.applyUi.canApply
-                onClicked: backend.applyUi.beginApply()
+                ActionButton {
+                    objectName: "applySelectedButton"
+                    highlighted: true
+                    Layout.minimumWidth: 156
+                    text: "Review && Apply…"
+                    Accessible.name: "Review & Apply"
+                    enabled: window.interactionEnabled && backend.applyUi.canApply
+                    onClicked: backend.applyUi.beginApply()
+                }
             }
         }
     }
@@ -792,47 +778,34 @@ ApplicationWindow {
         property int snapshotRevision: backend.revision
         readonly property bool commandsCurrent: snapshotRevision === backend.revision
         onAboutToShow: snapshotRevision = backend.revision
-        // Short windows retain the primary lookup action above the table.
-        // Less frequent commands move here without losing their full labels.
         MenuItem {
+            objectName: "findAllIncompleteButton"
             text: findAllAction.text
-            visible: window.compactHeight
             enabled: groupMenu.commandsCurrent && findAllAction.enabled
             onTriggered: findAllAction.trigger()
         }
 
-        Menu {
-            title: "Language"
-            enabled: groupMenu.commandsCurrent && window.interactionEnabled && backend.groupId.length > 0
-
-            Repeater {
-                model: backend.lookupUi.languageChoices
-
-                MenuItem {
-                    required property var modelData
-                    text: modelData.label
-                    checkable: true
-                    checked: backend.lookupUi.language === modelData.value
-                    onTriggered: backend.lookupUi.setLanguage(modelData.value)
-                }
-            }
-        }
-
         MenuItem {
+            objectName: "settingsButton"
             text: settingsAction.text
-            visible: window.compactHeight
             enabled: groupMenu.commandsCurrent && settingsAction.enabled
             onTriggered: settingsAction.trigger()
         }
 
         MenuItem {
+            objectName: "diagnosticsButton"
             text: diagnosticsAction.text
-            visible: window.compactHeight
             enabled: diagnosticsAction.enabled
             onTriggered: diagnosticsAction.trigger()
         }
 
-        MenuSeparator { visible: window.compactHeight }
+        MenuItem {
+            text: "Progress details…"
+            visible: backend.progressLog.length > 0
+            onTriggered: backend.showProgress()
+        }
+
+        MenuSeparator { }
 
         MenuItem {
             text: splitAction.text
@@ -887,21 +860,37 @@ ApplicationWindow {
     }
 
     Menu {
-        id: compactFileMenu
+        id: fileActionsMenu
         property int snapshotRevision: backend.revision
         onAboutToShow: snapshotRevision = backend.revision
         enabled: snapshotRevision === backend.revision && window.interactionEnabled
 
         MenuItem {
+            objectName: "selectAllFilesButton"
+            text: "Select all"
+            enabled: backend.groupId.length > 0 && backend.files.rowCount() > 0
+            onTriggered: backend.selectAllFiles()
+        }
+        MenuItem {
+            objectName: "clearFileSelectionButton"
             text: clearFileSelectionAction.text
             enabled: clearFileSelectionAction.enabled
             onTriggered: clearFileSelectionAction.trigger()
         }
-
+        MenuSeparator { }
         MenuItem {
+            objectName: "renameFilesButton"
             text: renameFilesAction.text
             enabled: renameFilesAction.enabled
             onTriggered: renameFilesAction.trigger()
+        }
+        MenuItem {
+            objectName: "includeSelectedButton"
+            action: includeFilesAction
+        }
+        MenuItem {
+            objectName: "excludeSelectedButton"
+            action: excludeFilesAction
         }
     }
 
@@ -929,17 +918,8 @@ ApplicationWindow {
             onTriggered: renameFilesAction.trigger()
         }
 
-        MenuItem {
-            text: "Add selected files"
-            enabled: includeSelectedButton.enabled
-            onTriggered: backend.includeSelection(true)
-        }
-
-        MenuItem {
-            text: "Remove from batch"
-            enabled: excludeSelectedButton.enabled
-            onTriggered: backend.includeSelection(false)
-        }
+        MenuItem { action: includeFilesAction }
+        MenuItem { action: excludeFilesAction }
     }
 
     Menu {
@@ -1008,7 +988,7 @@ ApplicationWindow {
         id: folderDialog
         title: "Choose a music folder"
         onAccepted: {
-            folderPath.text = backend.pathFromUrl(selectedFolder);
+            libraryBar.path = backend.pathFromUrl(selectedFolder);
             window.requestScan();
         }
     }

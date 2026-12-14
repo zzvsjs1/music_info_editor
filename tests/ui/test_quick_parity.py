@@ -55,7 +55,7 @@ def test_main_has_album_navigation_and_full_height_files_with_review_initially_c
     assert review.modality() == Qt.WindowModality.NonModal
     assert window.title() == "Metadata Polisher"
     assert albums.mapToScene(QPointF()).x() < files.mapToScene(QPointF()).x()
-    assert 280 <= albums.width() <= 310
+    assert 210 <= albums.width() <= 245
     assert files.height() >= 8 * 30
     assert item(review, "reviewTable").window() is review
 
@@ -121,7 +121,7 @@ def test_scope_and_write_actions_remain_outside_review_scroll_on_small_window(pa
     assert review.width() == 800 and review.height() == 480
 
 
-def test_table_default_visibility_matches_widgets_and_field_cannot_be_hidden(parity_scene):
+def test_file_defaults_prioritise_track_identity_and_field_cannot_be_hidden(parity_scene):
     window, _backend = parity_scene
     files = item(window, "fileTable")
     review = window.findChild(QQuickWindow, "metadataReviewWindow")
@@ -131,9 +131,34 @@ def test_table_default_visibility_matches_widgets_and_field_cannot_be_hidden(par
     hidden_fields = fields.property("hiddenColumns")
     hidden_files = hidden_files.toVariant() if hasattr(hidden_files, "toVariant") else hidden_files
     hidden_fields = hidden_fields.toVariant() if hasattr(hidden_fields, "toVariant") else hidden_fields
-    assert hidden_files == [6, 7, 10, 11]
+    assert hidden_files == [4, 6, 7, 8, 9, 10, 11]
     assert hidden_fields == [5]
     assert fields.property("protectedColumn") == 0
+
+
+def test_default_library_gives_the_title_space_without_horizontal_scrolling(parity_scene, qtbot):
+    window, backend = parity_scene
+    window.resize(1024, 720)
+    backend.selectFile("first", False)
+    qtbot.wait(80)
+    files = item(window, "fileTable")
+    albums = item(window, "groupTable")
+    header_y = files.mapToScene(QPointF()).y()
+    assert albums.mapToScene(QPointF()).y() <= 60
+    assert header_y <= 140
+    assert files.property("rowHeight") == 46
+    assert files.property("preferredVisibleColumnsWidth") <= files.width()
+    assert item(window, "openReviewButton").mapToScene(QPointF()).y() < header_y
+    assert item(window, "findSelectedButton").mapToScene(QPointF()).y() > albums.mapToScene(QPointF()).y()
+    assert "2 tracks" in item(window, "albumDetails").property("text")
+    assert "first" in item(window, "selectionScopeLabel").property("text")
+    assert backend.includedFileIds == []
+
+    click_item(window, "compactFileActionsButton")
+    qtbot.waitUntil(item(window, "selectAllFilesButton").isVisible)
+    click_item(window, "selectAllFilesButton")
+    qtbot.waitUntil(lambda: len(backend.selectedFileIds) == 2)
+    assert backend.includedFileIds == []
 
 
 def test_enter_in_review_cannot_choose_metadata_or_start_apply(parity_scene, qtbot):

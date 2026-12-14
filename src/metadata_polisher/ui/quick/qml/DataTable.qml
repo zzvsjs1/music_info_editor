@@ -1,13 +1,19 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Shapes
 import QtQuick.Templates as T
-import QtQuick.Window
 
 // A table projects backend state. Recycled cells never own selection or inclusion.
 Control {
     id: root
+
+    enum Presentation { Standard, Albums, Files, Review }
+    property int presentation: DataTable.Standard
+    property int albumCount: table.rows
+    readonly property bool albumList: presentation === DataTable.Albums && omittedColumns.includes(1)
+    readonly property bool files: presentation === DataTable.Files
+    readonly property bool review: presentation === DataTable.Review
+    readonly property int cellPadding: review ? 18 : 8
 
     property alias model: table.model
     property var columnWidths: []
@@ -31,9 +37,9 @@ Control {
     property int protectedColumn: -1
     property bool compactRows: false
     property int rowHeight: subtitleColumn >= 0 && !compactRows
-        ? Math.max(metrics.trackRowHeight, Math.ceil(textMetrics.height) * 2 + 6)
-        : Math.max(31, Math.ceil(textMetrics.height) + 8)
-    property int headerHeight: Math.max(29, Math.ceil(textMetrics.height) + 8)
+        ? Math.max(albumList ? 62 : metrics.trackRowHeight, Math.ceil(textMetrics.height) * 2 + (albumList ? 13 : 8))
+        : Math.max(review && !compactRows ? 40 : 31, Math.ceil(textMetrics.height) + (review ? 12 : 8))
+    property int headerHeight: Math.max(albumList ? 48 : 34, Math.ceil(textMetrics.height) + 8)
     property bool gridLines: true
     property bool headerBold: false
     property int headerAlignment: Qt.AlignLeft
@@ -52,12 +58,10 @@ Control {
     property string defaultSortLabel: ""
     property string emptyText: "No rows to display."
     property int currentRow: -1
-    // Reserve the style's scrollbar thickness even before a model starts to
-    // overflow. Changing the viewport height while dragging an AsNeeded bar
-    // can otherwise make the footer and last table row jump against each other.
+    // Include the largest possible gutter in the minimum size, so the first
+    // row always fits even when a user expands a column or unhides another.
     readonly property real horizontalScrollBarHeight: horizontalScrollBar.implicitHeight
     readonly property real minimumTableHeight: headerHeight + rowHeight + horizontalScrollBarHeight + 2
-    readonly property real deviceScale: Screen.devicePixelRatio || 1
 
     UiMetrics { id: metrics }
     AppTheme { id: theme; target: root }
@@ -86,10 +90,6 @@ Control {
     FontMetrics {
         id: textMetrics
         font: root.font
-    }
-
-    function devicePixelLength(logicalLength) {
-        return Math.round(logicalLength * deviceScale) / deviceScale;
     }
 
     function scaledWidths(values) {
@@ -344,12 +344,11 @@ Control {
     Rectangle {
         anchors.fill: parent
         color: theme.surface
-        border.color: root.activeFocus ? theme.accent : theme.divider
     }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 1
+        anchors.margins: root.presentation === DataTable.Standard ? 1 : 0
         spacing: 0
 
         HorizontalHeaderView {
@@ -378,13 +377,17 @@ Control {
                 readonly property int defaultPriority: root.defaultSortColumns.indexOf(column)
                 readonly property bool sorted: root.sortable && (column === root.sortColumn
                     || (root.sortColumn < 0 && defaultPriority >= 0))
+                readonly property string caption: root.albumList && column === 0 ? "Albums · " + root.albumCount
+                    : root.files && column === 3 ? "#"
+                    : root.files && column === 5 && root.omittedColumns.includes(6) && !root.compactRows
+                      && !root.showFilenameWithTitle ? "Title / Artist" : display
                 objectName: "sortHeader" + column
 
                 implicitHeight: root.headerHeight
                 color: headerHover.hovered && root.sortable ? theme.selection : theme.surface
                 activeFocusOnTab: root.sortable
                 Accessible.role: root.sortable ? Accessible.Button : Accessible.ColumnHeader
-                Accessible.name: display + (sorted
+                Accessible.name: (root.albumList ? caption : display) + (sorted
                     ? (root.sortDescending ? ", descending" : ", ascending")
                       + (root.sortColumn < 0 ? ", priority " + (defaultPriority + 1) : "") : "")
                 Accessible.description: root.sortable ? "Activate to sort by this column" : ""
@@ -409,12 +412,12 @@ Control {
 
                 Label {
                     anchors.fill: parent
-                    anchors.leftMargin: 8
-                    anchors.rightMargin: headerCell.sorted ? sortIndicator.width + 12 : 8
-                    text: headerCell.display
+                    anchors.leftMargin: root.albumList ? 20 : root.cellPadding
+                    anchors.rightMargin: sortIndicator.visible ? sortIndicator.width + 12 : 8
+                    text: headerCell.caption
                     textFormat: Text.PlainText
                     verticalAlignment: Text.AlignVCenter
-                    horizontalAlignment: root.headerAlignment
+                    horizontalAlignment: root.files && headerCell.column === 0 ? Text.AlignHCenter : root.headerAlignment
                     font.bold: root.headerBold
                     color: headerHover.hovered && theme.highContrast ? theme.selectedText : theme.secondary
                     elide: Text.ElideRight
@@ -425,7 +428,8 @@ Control {
                     anchors.right: parent.right
                     anchors.rightMargin: 5
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: headerCell.sorted
+                    visible: headerCell.sorted && (root.sortColumn >= 0 || !root.files)
+                    color: theme.secondary
                     text: (root.sortDescending ? "↓" : "↑")
                         + (root.sortColumn < 0 ? headerCell.defaultPriority + 1 : "")
                     font.pixelSize: Math.max(9, textMetrics.height * 0.8)
@@ -438,6 +442,13 @@ Control {
                     border.color: theme.accent
                 }
             }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            visible: root.files || root.review
+            color: theme.divider
         }
 
         TableView {
@@ -460,7 +471,7 @@ Control {
                 parent: table
                 anchors.fill: parent
                 z: -1
-                color: root.palette.base
+                color: root.albumList ? theme.surface : theme.base
             }
 
             columnWidthProvider: function(visual) {
@@ -533,7 +544,7 @@ Control {
                 policy: ScrollBar.AsNeeded
                 active: true
             }
-            ScrollBar.vertical: AppScrollBar { policy: ScrollBar.AsNeeded; active: true }
+            ScrollBar.vertical: AppScrollBar { id: verticalScrollBar; policy: ScrollBar.AsNeeded; active: true }
 
             TableNavigation {
                 id: tableNav
@@ -570,13 +581,22 @@ Control {
                 readonly property string tooltip: model.tooltip === undefined ? display : model.tooltip
                 readonly property string rowName: String(model.rowLabel ?? stableId)
                 readonly property bool finalChanged: Boolean(model.finalChanged)
+                readonly property bool fileStatus: root.files && column === 1
+                readonly property bool statusAccent: column === 1 && (root.files || root.review) && Boolean(model.statusAccent)
+                readonly property bool fileDetail: root.files && (column === 2 || column === 3 || fileStatus)
+                readonly property bool selectedContrast: highlighted && theme.highContrast
+                readonly property bool hasAction: fileStatus && root.canToggleInclusion && width >= 90
+                readonly property int rightInset: verticalScrollBar.size < 1 ? metrics.scrollBarThickness : 0
+                readonly property var values: root.review ? model.tagValues ?? [] : []
                 readonly property bool withFilename: column === root.subtitleColumn && root.showFilenameWithTitle
                 readonly property string subtitle: column !== root.subtitleColumn || root.compactRows ? ""
+                    : root.albumList ? String(model.albumDetails ?? "")
                     : withFilename ? rowName : String(model.subtitle ?? "")
                 readonly property bool showInclusion: column === 0 && (root.inclusionColumn || (root.canToggleInclusion && included))
                 Accessible.role: Accessible.Cell
                 Accessible.name: rowName + ", " + root.columnTitles[column] + (display ? ", " + display : "")
                     + (subtitle && subtitle !== rowName ? ", " + subtitle : "")
+                Accessible.description: root.albumList ? String(model.subtitle ?? "") : ""
                 Accessible.selectable: true
                 Accessible.selected: highlighted
 
@@ -584,7 +604,39 @@ Control {
                 implicitHeight: root.rowHeight
                 // A Rectangle can inherit the application palette while its
                 // labels use a style override. Keep cell colours paired.
-                color: highlighted ? theme.selection : theme.base
+                color: root.albumList ? theme.surface : highlighted ? theme.selection : theme.base
+
+                Rectangle {
+                    visible: root.albumList
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: verticalScrollBar.size < 1 ? 18 : 10
+                    anchors.topMargin: 2
+                    anchors.bottomMargin: 2
+                    radius: 7
+                    color: cell.highlighted ? theme.selection : cellMouse.containsMouse ? theme.base : "transparent"
+                }
+
+                Rectangle {
+                    id: disc
+                    visible: root.albumList && cell.width >= 135
+                    anchors.left: parent.left
+                    anchors.leftMargin: 20
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 16
+                    height: 16
+                    radius: width / 2
+                    color: "transparent"
+                    border.color: cell.selectedContrast ? theme.selectedText : cell.highlighted ? theme.accent : theme.secondary
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 6
+                        height: 6
+                        radius: 3
+                        color: "transparent"
+                        border.color: disc.border.color
+                    }
+                }
 
                 Rectangle {
                     anchors.left: parent.left
@@ -601,35 +653,80 @@ Control {
                     anchors.left: parent.left
                     width: 3
                     color: theme.accent
-                    visible: cell.highlighted && root.visualColumn(cell.column) === 0
+                    visible: !root.albumList && cell.highlighted && root.visualColumn(cell.column) === 0
                 }
 
                 Column {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: !cell.showInclusion
+                    readonly property int inset: root.albumList ? (disc.visible ? 46 : 18) : root.cellPadding
+                    spacing: root.albumList ? 3 : 1
+                    visible: !cell.showInclusion && !cell.values.length
                     Label {
                         width: parent.width
-                        leftPadding: 8
-                        rightPadding: 8
-                        text: cell.withFilename && root.compactRows ? cell.rowName + "  ·  " + cell.display : cell.display
+                        leftPadding: parent.inset
+                        rightPadding: root.albumList ? 22 : cell.hasAction ? reviewAction.width + reviewAction.anchors.rightMargin + 4 : 8
+                        text: cell.fileStatus ? cell.model.statusLabel
+                            : root.files && cell.column === 3 ? cell.model.trackNumber ?? cell.display
+                            : cell.withFilename && root.compactRows ? cell.rowName + "  ·  " + cell.display : cell.display
                         textFormat: Text.PlainText
-                        font.weight: cell.finalChanged || cell.column === root.subtitleColumn ? Font.DemiBold : Font.Normal
-                        color: cell.highlighted ? theme.selectedText : cell.finalChanged ? theme.accent
-                               : cell.placeholder ? theme.secondary : theme.ink
+                        font.weight: cell.finalChanged || cell.statusAccent ? Font.DemiBold
+                            : cell.column === root.subtitleColumn || (root.review && cell.column === 0) ? Font.Medium : Font.Normal
+                        font.pixelSize: root.font.pixelSize + (!cell.fileDetail && (root.albumList || root.files || root.review) ? 1 : 0)
+                        color: cell.selectedContrast ? theme.selectedText
+                            : cell.finalChanged || cell.statusAccent || (root.albumList && cell.highlighted) ? theme.accent
+                            : cell.fileDetail || (cell.placeholder && !cell.highlighted) ? theme.secondary : theme.ink
                         elide: Text.ElideRight
                     }
                     Label {
                         width: parent.width
-                        leftPadding: 8
-                        rightPadding: 8
+                        leftPadding: parent.inset
+                        rightPadding: root.albumList ? 22 : 8
                         visible: text.length > 0
                         text: cell.subtitle
                         textFormat: Text.PlainText
-                        color: cell.highlighted && theme.highContrast ? theme.selectedText : theme.secondary
+                        color: cell.selectedContrast ? theme.selectedText : theme.secondary
                         elide: cell.withFilename ? Text.ElideMiddle : Text.ElideRight
                     }
+                }
+
+                // Bound the number of delegates by the available width. A
+                // count indicates further values without losing them in the
+                // tooltip, accessible text, or copyable field details.
+                RowLayout {
+                    anchors.left: parent.left
+                    anchors.leftMargin: root.cellPadding
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: cell.values.length > 0
+                    spacing: 4
+                    clip: true
+                    readonly property int shown: Math.min(cell.values.length, Math.max(0, Math.floor(width / 58)))
+                    Repeater {
+                        model: parent.shown
+                        TagChip {
+                            required property int index
+                            objectName: "reviewTagValue"
+                            text: cell.values[index] ?? ""
+                            maximumLineCount: 1
+                            highlighted: cell.finalChanged
+                            Layout.minimumWidth: 0
+                            // Layouts round allocations to logical pixels. At
+                            // fractional DPI, rounding down elides the last
+                            // letter even when the cell has room to spare.
+                            Layout.maximumWidth: Math.ceil(implicitWidth) + 1
+                            Layout.preferredWidth: Layout.maximumWidth
+                            Layout.fillWidth: true
+                        }
+                    }
+                    Label {
+                        visible: parent.shown < cell.values.length
+                        text: "+" + (cell.values.length - parent.shown)
+                        color: cell.selectedContrast ? theme.selectedText : theme.secondary
+                    }
+                    Item { Layout.fillWidth: true }
                 }
 
                 MouseArea {
@@ -670,53 +767,46 @@ Control {
                     }
                 }
 
-                // The Windows native indicator is 13 logical pixels wide. At
-                // fractional display scale that becomes a fractional bitmap
-                // size and its border can break. This template keeps the same
-                // checkbox behaviour but draws a palette-aware vector square
-                // with size and border rounded to whole device pixels.
+                T.Button {
+                    id: reviewAction
+                    objectName: "reviewFileAction"
+                    visible: cell.hasAction
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.right: parent.right
+                    anchors.rightMargin: cell.width >= 145 ? 14 : 5 + cell.rightInset
+                    width: 34
+                    height: Math.min(34, cell.height - 2)
+                    focusPolicy: Qt.NoFocus
+                    hoverEnabled: true
+                    Accessible.name: "Review " + cell.rowName
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 600
+                    ToolTip.text: Accessible.name
+                    contentItem: Label {
+                        text: "›"
+                        font.pixelSize: 21
+                        verticalAlignment: Text.AlignVCenter
+                        horizontalAlignment: Text.AlignHCenter
+                        color: cell.selectedContrast ? theme.selectedText : theme.ink
+                    }
+                    background: Rectangle {
+                        radius: 5
+                        color: parent.hovered ? theme.divider : "transparent"
+                    }
+                    onClicked: root.cellActivated(cell.stableId, cell.display, cell.column)
+                }
+
                 T.CheckBox {
                     id: inclusionToggle
-                    implicitWidth: root.devicePixelLength(24)
-                    implicitHeight: root.devicePixelLength(24)
+                    implicitWidth: 24
+                    implicitHeight: 24
                     anchors.centerIn: parent
                     visible: cell.showInclusion
                     checked: cell.included
                     focusPolicy: Qt.NoFocus
                     Accessible.name: "Include " + cell.rowName
 
-                    indicator: Rectangle {
-                        implicitWidth: root.devicePixelLength(18)
-                        implicitHeight: implicitWidth
-                        x: root.devicePixelLength((inclusionToggle.width - width) / 2)
-                        y: root.devicePixelLength((inclusionToggle.height - height) / 2)
-                        radius: root.devicePixelLength(2)
-                        color: inclusionToggle.checked ? theme.accent : theme.base
-                        // Fractional display scales can thin a one-device-pixel
-                        // stroke unevenly. Use the nearest whole-device-pixel
-                        // stroke at least one logical pixel wide on each screen.
-                        border.width: Math.ceil(root.deviceScale) / root.deviceScale
-                        border.color: cell.highlighted && theme.highContrast ? theme.accentText
-                            : inclusionToggle.checked || inclusionToggle.hovered ? theme.accent : theme.secondary
-                        opacity: inclusionToggle.enabled ? 1 : 0.55
-
-                        Shape {
-                            id: tick
-                            anchors.fill: parent
-                            visible: inclusionToggle.checked
-                            ShapePath {
-                                strokeColor: theme.accentText
-                                strokeWidth: root.devicePixelLength(2)
-                                fillColor: "transparent"
-                                capStyle: ShapePath.RoundCap
-                                joinStyle: ShapePath.RoundJoin
-                                startX: tick.width * 0.23
-                                startY: tick.height * 0.51
-                                PathLine { x: tick.width * 0.42; y: tick.height * 0.70 }
-                                PathLine { x: tick.width * 0.78; y: tick.height * 0.30 }
-                            }
-                        }
-                    }
+                    indicator: CheckIndicator { control: inclusionToggle; selected: cell.highlighted }
 
                     // Reading the current role avoids retaining a toggled value in
                     // a delegate that TableView may reuse for another file later.
@@ -770,13 +860,24 @@ Control {
 
         Rectangle {
             id: horizontalScrollGutter
+            // The vertical bar overlays the viewport, so changing its height
+            // cannot change the available column width. Keep the gutter while
+            // dragging even if a model refresh changes the estimated extent.
+            visible: horizontalScrollBar.size < 1 || horizontalScrollBar.pressed
             Layout.fillWidth: true
             Layout.preferredHeight: root.horizontalScrollBarHeight
             Layout.minimumHeight: root.horizontalScrollBarHeight
             Layout.maximumHeight: root.horizontalScrollBarHeight
-            color: horizontalScrollBar.size < 1 ? root.palette.window : root.palette.base
+            color: horizontalScrollBar.size < 1 ? root.palette.window : root.albumList ? theme.surface : theme.base
             clip: true
         }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        visible: root.activeFocus || root.presentation === DataTable.Standard
+        color: "transparent"
+        border.color: root.activeFocus ? theme.accent : theme.divider
     }
 
     Menu {

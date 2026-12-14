@@ -20,6 +20,7 @@ _ROOT_INDEX = QModelIndex()
 # called Empty or No suggestion and must still look like ordinary metadata.
 PLACEHOLDER_ROLE = Qt.ItemDataRole.UserRole + 10
 FINAL_CHANGED_ROLE = Qt.ItemDataRole.UserRole + 11
+TAG_VALUES_ROLE = Qt.ItemDataRole.UserRole + 12
 
 DIFF_HEADERS = (
     "Field",
@@ -448,6 +449,12 @@ class MetadataDiffModel(QAbstractTableModel):
 
         if role == FINAL_CHANGED_ROLE:
             return index.column() == 4 and row.final_changed
+
+        if role == TAG_VALUES_ROLE:
+            # A semicolon can belong to a single artist. Preserve the original
+            # value boundaries for the visual tags, including after batch edits.
+            value = row.values[index.column()]
+            return list(value) if isinstance(value, tuple) else []
 
         if role == Qt.ItemDataRole.UserRole:
             # Controllers retain this enum across resets; visible row positions

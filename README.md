@@ -18,16 +18,16 @@ py -3.15 -m venv .venv
 
 ## Edit your first track
 
-If you want a backup of the original, enable **Keep permanent backups** in **Settings** and choose a backup folder before you start.
+If you want a backup of the original, open **Library actions → Settings**, enable **Keep permanent backups** and choose a backup folder before you start.
 
 1. Choose **Browse** and select your music folder. Click an album to see its tracks, then double-click the track you want to edit.
 2. In **Metadata review**, double-click the **Final** value beside **Title**. Enter the corrected title and choose **Use value**.
-3. Choose **Add selected files**, then **Review & Apply…**. Select the file in the summary to compare its old and new tags.
+3. Tick **Include this file** (or choose **Add selected files** in a short window), then **Review & Apply…**. Compare **Existing** and **Final** for each file.
 4. Choose **Apply changes** to write the edit.
 
 If Apply reports a recovery file, keep the files at the paths shown in the result. Compare their tags, choose the copy you want to keep, then rescan the folder before editing again.
 
-You can edit tags offline. For suggestions, select an album and choose **Find Metadata for Selected**. For filenames, select the tracks and choose **Rename files…** to preview their new names. Press **F1** in the library for the full workflow and keyboard shortcuts.
+You can edit tags offline. For suggestions, select an album and choose **Find metadata**. To preview new filenames, select the tracks and choose **File actions → Rename files…**. Press **F1** in the library for the full workflow and keyboard shortcuts.
 
 ## Contributing
 

@@ -9,11 +9,13 @@ from PySide6.QtTest import QTest
 
 from metadata_polisher.application.apply_summary import ApplySummaryIssue
 from metadata_polisher.application.changes import ChangeIssueCode
+from metadata_polisher.domain.metadata import MetadataSnapshot
 from metadata_polisher.infrastructure.settings import AppSettings, RenameSettings, UiSettings
 from metadata_polisher.ui.quick.application import create_quick_engine
 from metadata_polisher.ui.quick.backend import QuickBackend
 from tests.ui.helpers import ControlledExecutor, changed_local_session
 from tests.ui.test_quick_apply import ResultService
+from tests.unit.session.test_review_editing import make_local_session, make_source
 
 
 @pytest.fixture
@@ -62,6 +64,14 @@ def _row_view(window):
     )
 
 
+def _switch_summary_view(window):
+    button = window.findChild(QQuickItem, "summaryViewButton")
+    assert button is not None and button.isVisible()
+    centre = button.mapToScene(QPointF(button.width() / 2, button.height() / 2)).toPoint()
+    QTest.mouseClick(window, Qt.MouseButton.LeftButton, pos=centre)
+    QTest.qWait(50)
+
+
 def _visual_items(item):
     # Repeater delegates belong to the visual hierarchy even when QObject's
     # ownership hierarchy does not include them beneath the window.
@@ -77,6 +87,57 @@ def test_confirmation_rows_explain_the_actual_changed_fields(apply_scene):
     assert [row.get("id") for row in host.applyUi.summaryRows] == [
         source.file_id for source in host.session_state.groups[0].group.files
     ]
+    assert not host.executor.pending
+
+
+def test_summary_opens_with_file_comparisons_and_keeps_identity_in_table_view(apply_scene):
+    main, host = apply_scene
+    assert host.applyUi.beginApply()
+    window = _window(main, "applySummaryWindow")
+    comparisons = window.findChild(QQuickItem, "summaryComparisons")
+    table = window.findChild(QQuickItem, "applySummaryFilesTable")
+    assert comparisons.isVisible() and not table.isVisible()
+    assert comparisons.property("count") == 2
+    displayed = [item.property("text") for item in _visual_items(comparisons) if item.isVisible()]
+    for label in ("Existing", "Final", "Title"):
+        assert label in displayed
+
+    second = host.applyUi.summaryRows[1]
+    assert second["file"] in displayed
+    assert second["changes"][0]["final"] in displayed
+    comparisons.forceActiveFocus()
+    QTest.keyClick(window, Qt.Key.Key_Home)
+    QTest.keyClick(window, Qt.Key.Key_Down)
+    QTest.keyClick(window, Qt.Key.Key_Return)
+    QTest.qWait(50)
+    assert table.isVisible() and not comparisons.isVisible()
+    assert table.property("currentId") == second["id"]
+    _switch_summary_view(window)
+    assert comparisons.isVisible() and comparisons.property("currentIndex") == 1
+    assert not host.executor.pending
+
+
+def test_summary_draws_a_separate_chip_for_each_tag_value(apply_scene):
+    main, host = apply_scene
+    source = make_source(metadata=MetadataSnapshot(artists=("Mira; Sol",)))
+    host.set_state(make_local_session(source))
+    host.selectFile(source.file_id, False)
+    host.selectField("artists")
+    assert host.beginEdit() and host.commitEdit("Mira\nSol")
+    host.setIncluded(source.file_id, True)
+    assert host.applyUi.beginApply()
+    window = _window(main, "applySummaryWindow")
+    comparisons = window.findChild(QQuickItem, "summaryComparisons")
+    labels = {
+        item.property("text"): item for item in _visual_items(comparisons)
+        if item.isVisible() and item.property("text")
+    }
+    assert "1 value" in labels and "2 values" in labels
+    assert labels["Mira; Sol"].property("highlighted") is False
+    assert labels["Mira"].property("highlighted") is True
+    assert labels["Sol"].property("highlighted") is True
+    first_right = labels["Mira"].mapToScene(QPointF(labels["Mira"].width(), 0)).x()
+    assert first_right < labels["Sol"].mapToScene(QPointF()).x()
     assert not host.executor.pending
 
 
@@ -173,6 +234,9 @@ def test_apply_tables_expose_full_row_details_through_keyboard(apply_scene, qtbo
         name = "applyResultsWindow"
 
     window = _window(main, name)
+    if kind == "summary":
+        _switch_summary_view(window)
+
     view = _row_view(window)
     view.forceActiveFocus()
     QTest.keyClick(window, Qt.Key.Key_Home)
@@ -207,6 +271,7 @@ def test_confirmation_column_can_be_resized_with_its_header(apply_scene):
     main, host = apply_scene
     assert host.applyUi.beginApply()
     window = _window(main, "applySummaryWindow")
+    _switch_summary_view(window)
     header = next(item for item in _visual_items(window.contentItem()) if item.property("text") == "File")
     before = header.width()
     edge = header.mapToScene(QPointF(header.width() - 1, header.height() / 2)).toPoint()

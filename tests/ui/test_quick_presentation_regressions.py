@@ -10,6 +10,7 @@ from PySide6.QtQuick import QQuickItem, QQuickWindow
 from PySide6.QtTest import QTest
 
 from metadata_polisher.infrastructure.settings import AppSettings, UiSettings, load_settings, save_settings
+from metadata_polisher.session.state import OperationKind
 from metadata_polisher.ui.quick.application import create_quick_engine
 from metadata_polisher.ui.quick.backend import QuickBackend
 from tests.ui.helpers import ControlledExecutor, changed_local_session
@@ -110,12 +111,24 @@ def test_main_actions_remain_inside_a_narrow_window_with_larger_text(presentatio
     window.resize(840, 900)
     qtbot.wait(80)
 
-    for name in (
-        "findSelectedButton", "findAllIncompleteButton", "groupToolsButton", "settingsButton",
-        "diagnosticsButton", "selectAllFilesButton", "clearFileSelectionButton", "renameFilesButton",
-        "openReviewButton", "includeSelectedButton", "excludeSelectedButton", "applySelectedButton",
-    ):
+    for name in ("findSelectedButton", "groupToolsButton", "compactFileActionsButton",
+                 "openReviewButton", "applySelectedButton"):
         _inside(window, _item(window, name))
+
+    # Secondary actions live in popups. Check their geometry only after each
+    # menu has been positioned and made available to the user.
+    for opener, entries in (
+        ("groupToolsButton", ("findAllIncompleteButton", "settingsButton", "diagnosticsButton")),
+        ("compactFileActionsButton", ("selectAllFilesButton", "clearFileSelectionButton", "renameFilesButton",
+                                      "includeSelectedButton", "excludeSelectedButton")),
+    ):
+        _click(window, _item(window, opener))
+        qtbot.waitUntil(_item(window, entries[0]).isVisible)
+        qtbot.wait(60)
+        for name in entries:
+            _inside(window, _item(window, name))
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        qtbot.waitUntil(lambda name=entries[0]: not _item(window, name).isVisible())
 
 
 def test_shared_buttons_have_readable_padding_and_batch_count_does_not_elide(presentation_scene, qtbot):
@@ -129,7 +142,7 @@ def test_shared_buttons_have_readable_padding_and_batch_count_does_not_elide(pre
     window.resize(840, 900)
     qtbot.wait(80)
 
-    for name in ("findSelectedButton", "settingsButton", "includeSelectedButton", "applySelectedButton"):
+    for name in ("findSelectedButton", "groupToolsButton", "compactFileActionsButton", "applySelectedButton"):
         button = _item(window, name)
         assert button.property("leftPadding") >= 10, name
         assert button.property("rightPadding") >= 10, name
@@ -158,8 +171,8 @@ def test_main_minimum_size_retains_usable_table_and_separate_footer(presentation
 
     # Controls must stay inside their own pane, not merely somewhere within the
     # window where they could cover the progress strip or the final write action.
-    for name in ("selectAllFilesButton", "clearFileSelectionButton", "renameFilesButton", "openReviewButton",
-                 "includeSelectedButton", "excludeSelectedButton"):
+    for name in ("findSelectedButton", "openReviewButton", "compactFileActionsButton",
+                 "summaryCountsLabel", "fileTable"):
         button = _item(window, name)
         position = button.mapToItem(workspace, QPointF())
         assert position.y() >= 0, name
@@ -175,8 +188,8 @@ def test_main_minimum_size_retains_usable_table_and_separate_footer(presentation
         if control.isVisible():
             _inside(window, control)
 
-    progress = _item(window, "operationStageButton")
-    assert progress.mapToScene(QPointF()).y() >= workspace.mapToScene(QPointF(0, workspace.height())).y()
+    apply = _item(window, "applySelectedButton")
+    assert apply.mapToScene(QPointF()).y() >= workspace.mapToScene(QPointF(0, workspace.height())).y()
 
 
 @pytest.mark.parametrize("presentation_scene", [14], indirect=True)
@@ -209,15 +222,21 @@ def test_global_large_font_keeps_a_full_file_row_above_the_scrollbar(presentatio
     overlap = max(0, min(viewport_bottom, scrollbar_bottom) - max(viewport_top, scrollbar_top))
     assert viewport.height() - overlap >= table.property("rowHeight")
 
-    for name in ("includeSelectedButton", "excludeSelectedButton"):
+    for name in ("openReviewButton", "compactFileActionsButton", "fileTable"):
         button = _item(window, name)
         position = button.mapToItem(workspace, QPointF())
         assert position.y() + button.height() <= workspace.height() + 1, name
+        _inside(window, button)
 
+    assert backend.submit_operation(
+        "progress-layout", OperationKind.PROVIDER_TEST, (), lambda *_: None, lambda state, _result: state,
+    )
     progress = _item(window, "operationStageButton")
+    qtbot.waitUntil(progress.isVisible)
+    qtbot.wait(60)
     assert progress.mapToScene(QPointF()).y() >= workspace.mapToScene(QPointF(0, workspace.height())).y()
 
-    for name in ("cancelButton", "applyResultsButton", "applySelectedButton"):
+    for name in ("cancelButton", "operationStageButton", "applySelectedButton"):
         _inside(window, _item(window, name))
 
 

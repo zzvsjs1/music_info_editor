@@ -12,6 +12,9 @@ from metadata_polisher.session.state import GroupState, ReviewedFileState, Verif
 # The invalid parent is read-only and represents this flat model's root.
 _ROOT_INDEX = QModelIndex()
 _NO_INCLUDED_FILES: frozenset[str] = frozenset()
+STATUS_LABEL_ROLE = Qt.ItemDataRole.UserRole + 14
+STATUS_ACCENT_ROLE = Qt.ItemDataRole.UserRole + 15
+TRACK_NUMBER_ROLE = Qt.ItemDataRole.UserRole + 16
 
 # Every column produces the same comparable shape. Numeric components stay
 # numeric; the final name and identity components make equal values stable.
@@ -40,6 +43,8 @@ class FileTableRow:
     file_id: str
     values: tuple[str, ...]
     tooltip: str
+    status_label: str
+    status_accent: bool = False
     can_include: bool = True
     track_number: int | None = None
     disc_number: int | None = None
@@ -81,32 +86,32 @@ def _file_status(
     if source.read_result.issues or any(
         state is FieldReadState.UNREADABLE for state in read_states
     ):
-        return "✖", "✖ Read error"
+        return "✖", "Read error"
 
     if reviewed is None or reviewed.change_set is None:
         if written:
-            return "✓", "✓ Written"
+            return "✓", "Written"
 
-        return "○", "○ Not reviewed"
+        return "○", "Not reviewed"
 
     change_set = reviewed.change_set
 
     if change_set.status is ChangeSetStatus.BLOCKED:
-        return "✖", "✖ Blocked"
+        return "✖", "Blocked"
 
     if (
         not reviewed.track_mapping_resolved
         or any(review.requires_review for review in reviewed.reviews)
     ):
-        return "!", "! Needs review"
+        return "!", "Needs review"
 
     if change_set.metadata_changes or change_set.rename_change is not None:
-        return "✓", "+ Ready"
+        return "+", "Ready"
 
     if written:
-        return "✓", "✓ Written"
+        return "✓", "Written"
 
-    return "—", "— Unchanged"
+    return "—", "Unchanged"
 
 
 def _row_tooltip(
@@ -154,7 +159,7 @@ def _file_rows(group: GroupState, written_files: tuple[VerifiedWriteReceipt, ...
         metadata = source.read_result.metadata
         reviewed = reviewed_by_id.get(source.file_id)
         written = any(receipt.source == source for receipt in written_files)
-        _apply_text, status = _file_status(source, reviewed, written)
+        marker, status = _file_status(source, reviewed, written)
         mapping = mapping_by_id.get(source.file_id)
         match = (
             f"{mapping.classification.value.title()} ({mapping.score:.0f})"
@@ -177,7 +182,7 @@ def _file_rows(group: GroupState, written_files: tuple[VerifiedWriteReceipt, ...
                 file_id=source.file_id,
                 values=(
                     "",
-                    status,
+                    f"{marker} {status}",
                     source.path.name,
                     _format_position(metadata.track),
                     _format_position(metadata.disc),
@@ -190,6 +195,8 @@ def _file_rows(group: GroupState, written_files: tuple[VerifiedWriteReceipt, ...
                     rename,
                 ),
                 tooltip=_row_tooltip(source, reviewed),
+                status_label=status,
+                status_accent=marker in {"+", "✓"},
                 can_include=not group.requires_rescan,
                 track_number=metadata.track.number,
                 disc_number=metadata.disc.number,
@@ -281,6 +288,7 @@ class FileTableModel(QAbstractTableModel):
                     "—",
                 ),
                 tooltip=f"Not supported yet\n{source.path}",
+                status_label="Not supported yet",
                 can_include=False,
             )
             for source in sources
@@ -359,6 +367,15 @@ class FileTableModel(QAbstractTableModel):
 
         if role == Qt.ItemDataRole.DisplayRole:
             return row.values[index.column()]
+
+        if role == STATUS_LABEL_ROLE:
+            return row.status_label
+
+        if role == STATUS_ACCENT_ROLE:
+            return row.status_accent
+
+        if role == TRACK_NUMBER_ROLE:
+            return row.track_number
 
         if role == Qt.ItemDataRole.CheckStateRole and index.column() == 0:
             return self._inclusion_state(row)

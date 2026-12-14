@@ -67,8 +67,8 @@ def test_collapsed_sections_give_metadata_the_main_work_area(matching_filename_s
     assert not item(review, "filenameDetails").isVisible()
     assert not item(review, "reviewDiagnostics").isVisible()
     assert item(review, "reviewFileProgress").property("text") == "1 of 2"
-    safe = item(review, "acceptSafeAdditionsButton")
-    assert safe.mapToScene(QPointF()).x() > review.width() / 2
+    assert not item(review, "acceptSafeAdditionsButton").isVisible()
+    assert not item(review, "useProposedButton").isVisible()
     assert not interface.executor.pending
 
 
@@ -90,8 +90,13 @@ def test_table_receives_extra_height_and_footer_remains_fixed(scene, qtbot):  # 
 
 
 def test_large_text_actions_do_not_slide_under_the_vertical_scrollbar(scene, qtbot):  # noqa: F811
+    from metadata_polisher.domain.metadata import MetadataField
+    from tests.unit.session.test_review_editing import make_selected_session, proposal
+
     window, interface = scene
-    interface.selectFile("first", False)
+    state = make_selected_session((proposal(MetadataField.TITLE, "Another title"),))
+    interface.set_state(state)
+    interface.selectFile(state.groups[0].group.files[0].file_id, False)
     review = open_review(window, interface)
     review.setProperty("font", QFont("Segoe UI", 14))
     review.resize(600, 360)
@@ -100,6 +105,8 @@ def test_large_text_actions_do_not_slide_under_the_vertical_scrollbar(scene, qtb
     safe = item(review, "acceptSafeAdditionsButton")
     edge = safe.mapToItem(body, QPointF(safe.width(), 0)).x()
 
+    assert safe.isVisible()
+    assert item(review, "useProposedButton").isVisible()
     assert edge <= body.width() - body.property("effectiveScrollBarWidth") + 1
 
 
@@ -123,6 +130,22 @@ def test_expanding_details_does_not_change_review_or_write_membership(matching_f
     assert not interface.executor.pending
 
 
+def test_compact_review_reveals_scan_details_when_requested_from_fixed_footer(scene, qtbot):  # noqa: F811
+    window, interface = scene
+    interface.selectFile("first", False)
+    review = open_review(window, interface)
+    review.resize(600, 360)
+    click_item(review, "scanDetailsButton")
+    diagnostics = item(review, "reviewDiagnostics")
+    body = item(review, "reviewScrollArea")
+    assert diagnostics.isVisible()
+    # Visibility changes synchronously. Wait until the newly included panel
+    # has a real layout rectangle and both edges are inside the viewport.
+    qtbot.waitUntil(lambda: diagnostics.width() > 0 and diagnostics.mapToItem(body, QPointF()).y() >= -1
+                    and diagnostics.mapToItem(body, QPointF(0, diagnostics.height())).y() <= body.height() + 1)
+    assert not interface.executor.pending
+
+
 def test_footer_opens_final_review_without_submitting_a_write(scene, qtbot):  # noqa: F811
     window, interface = scene
     interface.selectFile("first", False)
@@ -142,6 +165,40 @@ def test_footer_opens_final_review_without_submitting_a_write(scene, qtbot):  # 
     interface.applyUi.cancelApply()
     assert interface.canUndo
     assert interface.includedFileIds == ["first"]
+
+
+def test_single_file_checks_follow_navigation_undo_and_inclusion_independently(scene, qtbot):  # noqa: F811
+    window, interface = scene
+    interface.selectFile("first", False)
+    review = open_review(window, interface)
+    review.resize(1080, 760)
+    qtbot.waitUntil(lambda: item(review, "applyRenameButton").isVisible())
+    rename = item(review, "applyRenameButton")
+    include = item(review, "includeReviewScopeButton")
+
+    assert not rename.property("checked") and not include.property("checked")
+    click_item(review, "applyRenameButton")
+    assert interface.renameRequested and rename.property("checked")
+    assert not interface.includedFileIds
+    click_item(review, "includeReviewScopeButton")
+    assert interface.includedFileIds == ["first"] and include.property("checked")
+    click_item(review, "nextReviewFileButton")
+    assert interface.selectedFileIds == ["second"]
+    assert not rename.property("checked") and not include.property("checked")
+    click_item(review, "previousReviewFileButton")
+    assert rename.property("checked") and include.property("checked")
+
+    click_item(review, "applyRenameButton")
+    assert not interface.renameRequested and not rename.property("checked")
+    click_item(review, "undoReviewButton")
+    assert interface.renameRequested and rename.property("checked")
+    click_item(review, "includeReviewScopeButton")
+    assert not interface.includedFileIds and not include.property("checked")
+    assert not interface.executor.pending
+
+    click_item(review, "returnToLibraryButton")
+    qtbot.waitUntil(lambda: not review.isVisible())
+    assert interface.renameRequested
 
 
 @pytest.mark.parametrize("in_review", [True, False])
