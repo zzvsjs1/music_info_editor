@@ -32,6 +32,7 @@ def test_closing_the_main_window_exits_the_real_runtime(tmp_path, workflow):
         def create(backend):
             engine = original(backend)
             window = engine.rootObjects()[0]
+            assert not window.icon().pixmap(16, 16).isNull()
             timer = QTimer(engine)
             timer.setInterval(30)
 

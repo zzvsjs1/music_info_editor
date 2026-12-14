@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Shapes
 import QtQuick.Templates as T
 import QtQuick.Window
 
@@ -41,6 +42,36 @@ ApplicationWindow {
     visible: backend.reviewVisible
     color: theme.base
     AppTheme { id: theme; target: reviewWindow }
+
+    component FileStepButton: ActionButton {
+        id: stepButton
+        required property bool forward
+        implicitWidth: 42
+        implicitHeight: scopeSelector.implicitHeight
+        Accessible.name: forward ? "Next file" : "Previous file"
+        ToolTip.visible: hovered
+        ToolTip.text: forward ? "Next file (Alt+Right)" : "Previous file (Alt+Left)"
+        enabled: reviewWindow.interactionEnabled && backend.canNavigate
+                 && (forward ? backend.currentFileRow + 1 < backend.files.rowCount() : backend.currentFileRow > 0)
+        onClicked: backend.moveFile(forward ? 1 : -1)
+
+        contentItem: Shape {
+            id: arrow
+            rotation: stepButton.forward ? 0 : 180
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeColor: stepButton.enabled ? theme.ink : stepButton.palette.buttonText
+                strokeWidth: 2
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                joinStyle: ShapePath.RoundJoin
+                startX: arrow.width / 2 - 3
+                startY: arrow.height / 2 - 6
+                PathLine { relativeX: 6; relativeY: 6 }
+                PathLine { relativeX: -6; relativeY: 6 }
+            }
+        }
+    }
 
     component ReviewCheckBox: T.CheckBox {
         id: toggle
@@ -247,6 +278,7 @@ ApplicationWindow {
             }
 
             ToolbarSelector {
+                id: scopeSelector
                 objectName: "reviewScopeCombo"
                 Layout.minimumWidth: implicitWidth
                 model: ["Selected files", "Current group", "Included files", "All library files"]
@@ -262,31 +294,18 @@ ApplicationWindow {
                 Layout.leftMargin: metrics.spacingSmall
                 visible: reviewWindow.singleFile && backend.reviewScope === "selected"
 
-                ActionButton {
+                FileStepButton {
                     objectName: "previousReviewFileButton"
-                    text: "‹"
-                    implicitWidth: Math.max(42, implicitContentWidth + leftPadding + rightPadding)
-                    Accessible.name: "Previous file"
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Previous file (Alt+Left)"
-                    enabled: reviewWindow.interactionEnabled && backend.canNavigate && backend.currentFileRow > 0
-                    onClicked: backend.moveFile(-1)
+                    forward: false
                 }
                 Label {
                     objectName: "reviewFileProgress"
                     text: backend.fileProgress
                     Accessible.name: "File position: " + text
                 }
-                ActionButton {
+                FileStepButton {
                     objectName: "nextReviewFileButton"
-                    text: "›"
-                    implicitWidth: Math.max(42, implicitContentWidth + leftPadding + rightPadding)
-                    Accessible.name: "Next file"
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Next file (Alt+Right)"
-                    enabled: reviewWindow.interactionEnabled && backend.canNavigate
-                             && backend.currentFileRow + 1 < backend.files.rowCount()
-                    onClicked: backend.moveFile(1)
+                    forward: true
                 }
             }
         }

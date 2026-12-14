@@ -100,6 +100,10 @@ def check_archive(path: Path) -> tuple[str, ...]:
         ):
             errors.append(f"Private or generated material: {relative_name}")
 
+    icon = "metadata_polisher/ui/quick/qml/MetadataPolisher.svg"
+    if not relative_files.get(f"src/{icon}" if source_release else icon):
+        errors.append(f"Missing application icon: {icon}")
+
     if source_release:
         for required in sorted(_SOURCE_REQUIRED - relative_files.keys()):
             errors.append(f"Missing source file: {required}")

@@ -29,26 +29,11 @@ Control {
 
     contentItem: RowLayout {
         spacing: 8
-        Rectangle {
-            implicitWidth: 26
-            implicitHeight: 26
-            radius: 7
-            color: theme.accent
-            Row {
-                anchors.centerIn: parent
-                spacing: 2
-                Repeater {
-                    model: [6, 12, 18, 10, 6]
-                    Rectangle {
-                        required property int modelData
-                        width: 2
-                        height: modelData
-                        anchors.verticalCenter: parent.verticalCenter
-                        radius: 1
-                        color: theme.accentText
-                    }
-                }
-            }
+        Image {
+            objectName: "appLogo"
+            source: "MetadataPolisher.svg"
+            sourceSize: Qt.size(30, 30)
+            Accessible.ignored: true
         }
         Label {
             text: "Metadata Polisher"

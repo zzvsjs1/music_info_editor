@@ -8,6 +8,7 @@ from PySide6.QtGui import QFont, QFontMetricsF
 from PySide6.QtQuick import QQuickItem, QQuickWindow
 from PySide6.QtTest import QTest
 
+from tests.ui.rendering import window_image_scale
 from tests.ui.test_quick_window import backend, open_review, scene  # noqa: F401
 
 
@@ -40,6 +41,34 @@ def test_main_and_review_selectors_share_action_height_and_text_clearance(scene,
         metrics = QFontMetricsF(selector.property("font"))
         assert content.width() >= metrics.horizontalAdvance(text), text
         assert selector.height() >= metrics.height() + 12
+
+
+def test_review_navigation_paints_legible_centred_arrows(scene, qtbot):  # noqa: F811
+    window, interface = scene
+    review = open_review(window, interface)
+    for file_id, name in (("first", "nextReviewFileButton"), ("second", "previousReviewFileButton")):
+        # The native render thread may still be showing the previous disabled state.
+        with qtbot.waitSignal(review.frameSwapped):
+            interface.selectFile(file_id, False)
+            review.update()
+
+        button = control(review, name)
+        assert button.isVisible() and button.isEnabled()
+        image = review.grabWindow()
+        sx, sy = window_image_scale(review, image)
+        centre = button.mapToScene(QPointF(button.width() / 2, button.height() / 2))
+        cx, cy = round(centre.x() * sx), round(centre.y() * sy)
+
+        # Measure the actual mark, excluding the button's border and focus ring.
+        dx, dy = round(14 * sx), round(13 * sy)
+        base = image.pixelColor(cx - dx, cy).lightness()
+        ink = [(x, y) for x in range(-dx, dx) for y in range(-dy, dy)
+               if abs(image.pixelColor(cx + x, cy + y).lightness() - base) > 60]
+        assert ink, name
+        for axis, scale, minimum in ((0, sx, 6), (1, sy, 11)):
+            positions = [pixel[axis] for pixel in ink]
+            assert (max(positions) - min(positions) + 1) / scale >= minimum, name
+            assert abs(max(positions) + min(positions) + 1) / (2 * scale) <= 2, name
 
 
 def test_review_action_targets_and_gaps_are_not_compressed(scene, qtbot):  # noqa: F811

@@ -50,7 +50,7 @@ include = ["metadata_polisher*"]
 include-package-data = false
 
 [tool.setuptools.package-data]
-"metadata_polisher.ui.quick" = ["qml/*.qml"]
+"metadata_polisher.ui.quick" = ["qml/*.qml", "qml/MetadataPolisher.svg"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -44,6 +44,17 @@ def item(window, name):
     return result
 
 
+def test_app_bars_load_the_scalable_logo(parity_scene):
+    window, _backend = parity_scene
+    logos = window.findChildren(QQuickItem, "appLogo")
+    # Keep the window wrappers alive while checking the items they own.
+    review = window.findChild(QQuickWindow, "metadataReviewWindow")
+    summary = window.findChild(QQuickWindow, "applySummaryWindow")
+    assert {logo.window() for logo in logos} == {window, review, summary}
+    for logo in logos:
+        assert logo.implicitWidth() == logo.implicitHeight() > 0
+
+
 def test_main_has_album_navigation_and_full_height_files_with_review_initially_closed(parity_scene):
     window, _backend = parity_scene
     albums = item(window, "groupTable")

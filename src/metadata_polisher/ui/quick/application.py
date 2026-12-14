@@ -5,13 +5,15 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QEvent, QUrl
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtQml import QQmlApplicationEngine, QQmlError
 from PySide6.QtQuick import QQuickWindow
 
 from metadata_polisher.infrastructure.paths import ApplicationPaths, ensure_writable_application_dir
 from metadata_polisher.infrastructure.settings import load_settings
 from metadata_polisher.ui.quick.backend import QuickBackend
+
+_QML_DIR = Path(__file__).parent / "qml"
 
 
 def create_quick_engine(backend: QuickBackend, *, warnings: list[str] | None = None) -> QQmlApplicationEngine:
@@ -29,7 +31,7 @@ def create_quick_engine(backend: QuickBackend, *, warnings: list[str] | None = N
     engine.warnings.connect(capture_warnings)
 
     engine.setInitialProperties({"backend": backend})
-    engine.load(QUrl.fromLocalFile(str(Path(__file__).parent / "qml" / "Main.qml")))
+    engine.load(QUrl.fromLocalFile(str(_QML_DIR / "Main.qml")))
     if not engine.rootObjects() or not isinstance(engine.rootObjects()[0], QQuickWindow):
         raise RuntimeError("The Qt Quick interface could not load.\n" + "\n".join(captured))
 
@@ -40,7 +42,7 @@ def _show_startup_error(application: QGuiApplication, message: str) -> None:
     """Report a portable-storage failure without starting workers or Widgets."""
     engine = QQmlApplicationEngine()
     engine.setInitialProperties({"message": message})
-    engine.load(QUrl.fromLocalFile(str(Path(__file__).parent / "qml" / "StartupError.qml")))
+    engine.load(QUrl.fromLocalFile(str(_QML_DIR / "StartupError.qml")))
     try:
         if engine.rootObjects():
             application.exec()
@@ -61,6 +63,7 @@ def run_quick(argv: Sequence[str]) -> int:
     else:
         raise RuntimeError("A non-GUI Qt application already exists")
 
+    application.setWindowIcon(QIcon(str(_QML_DIR / "MetadataPolisher.svg")))
     paths = ApplicationPaths.detect()
     writable = ensure_writable_application_dir(paths)
     if not writable.ok:

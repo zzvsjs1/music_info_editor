@@ -23,6 +23,7 @@ def write_source(path: Path, extra: dict[str, bytes], *, outside_root: str | Non
         ".github/workflows/ci.yml": b"name: Checks\n",
         "scripts/check_release.py": b"# Release checker\n",
         "src/metadata_polisher/__init__.py": b"",
+        "src/metadata_polisher/ui/quick/qml/MetadataPolisher.svg": b"<svg/>",
         "tests/fixtures/network/loopback-test-key.pem": b"Synthetic fixture\n",
         "tests/fixtures/network/README.md": b"Synthetic fixture provenance\n",
     }
@@ -100,8 +101,10 @@ def test_wheel_requires_mit_metadata_and_both_notices(tmp_path: Path) -> None:
         stream.writestr("example.dist-info/licenses/LICENSE", "MIT License\n")
 
     assert any("THIRD_PARTY_NOTICES.md" in error for error in check_archive(archive))
+    assert any("MetadataPolisher.svg" in error for error in check_archive(archive))
 
     with zipfile.ZipFile(archive, "a") as stream:
         stream.writestr("example.dist-info/licenses/THIRD_PARTY_NOTICES.md", "Notices\n")
+        stream.writestr("metadata_polisher/ui/quick/qml/MetadataPolisher.svg", "<svg/>")
 
     assert check_archive(archive) == ()
