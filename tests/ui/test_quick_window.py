@@ -39,7 +39,11 @@ def click_item(window, name, offset=None):
     item = window.findChild(QQuickItem, name)
     assert item is not None, name
     point = offset if offset is not None else QPointF(item.width() / 2, item.height() / 2)
-    QTest.mouseClick(item.window() or window, Qt.MouseButton.LeftButton, pos=item.mapToScene(point).toPoint())
+    # Only detached popups need a different window. Asking PySide to walk
+    # back to the root can create a circular ownership chain in the wrappers.
+    target = window if window.contentItem().isAncestorOf(item) else item.window()
+    assert target is not None, name
+    QTest.mouseClick(target, Qt.MouseButton.LeftButton, pos=item.mapToScene(point).toPoint())
 
 
 def click_table_cell(window, name, stable_id, column, *, inclusion=False):

@@ -9,6 +9,7 @@ Control {
 
     enum Presentation { Standard, Albums, Files, Review }
     property int presentation: DataTable.Standard
+    readonly property bool empty: table.rows === 0
     property int albumCount: table.rows
     readonly property bool albumList: presentation === DataTable.Albums && omittedColumns.includes(1)
     readonly property bool files: presentation === DataTable.Files
@@ -65,7 +66,11 @@ Control {
 
     UiMetrics { id: metrics }
     AppTheme { id: theme; target: root }
-    readonly property color gridColour: theme.divider
+    readonly property color gridColour: theme.rowDivider
+    // Resolve hover once in the viewport. Recycling or scrolling a
+    // delegate under a stationary pointer must not leave a stale row.
+    readonly property int hoveredRow: !bodyHover.hovered || theme.highContrast ? -1
+        : Math.floor((bodyHover.point.position.y + table.contentY - table.originY) / root.rowHeight)
 
     signal rowSelected(string stableId, bool toggle, bool extend)
     signal cellActivated(string stableId, string value, int column)
@@ -113,6 +118,19 @@ Control {
         Qt.callLater(updatePreferredVisibleColumnsWidth);
     }
     onColumnOrderChanged: Qt.callLater(applyColumnOrder)
+    onModelChanged: {
+        if (!table || !root.review) return;
+
+        // The review detaches while hidden, when Qt cannot polish the
+        // viewport on its next frame. Release the old delegates immediately.
+        // On reopening, establish the visual order before the first paint.
+        table.forceLayout();
+        if (!model) return;
+
+        updatePreferredVisibleColumnsWidth();
+        applyColumnOrder();
+        header.forceLayout();
+    }
     onStretchColumnsChanged: { if (table) table.forceLayout(); }
     onWidthChanged: { if (table && (stretchLastColumn || stretchColumns.length || leadingColumns.length)) table.forceLayout(); }
     onLeadingColumnsChanged: { if (table) table.forceLayout(); }
@@ -167,13 +185,20 @@ Control {
         table.contentX = table.originX;
     }
 
-    function requestSort(column) {
+    function takeFocus(reason) {
+        // Qt sends no new focus event when the user changes input device
+        // while staying in the same table. Keep the focus cue in sync.
+        root.forceActiveFocus(reason);
+        root.focusReason = reason;
+    }
+
+    function requestSort(column, reason = Qt.TabFocusReason) {
         if (!sortable) {
             return;
         }
 
         sortRequested(column, column === sortColumn ? !sortDescending : false);
-        root.forceActiveFocus();
+        root.takeFocus(reason);
         Qt.callLater(revealCurrentRow);
     }
 
@@ -250,7 +275,10 @@ Control {
     // Fit the identifying columns before the vertical scrollbar. Constrain the
     // viewport only: restoring a wider window must recover the user's widths.
     function leadingWidth(column) {
-        const available = Math.floor(table.width - metrics.scrollBarThickness);
+        // The file action already reserves its own scrollbar inset. Fill
+        // the compact viewport so no sliver of the next filename is visible.
+        const inlineFilename = files && showFilenameWithTitle && !omittedColumns.includes(1);
+        const available = Math.floor(table.width - (inlineFilename ? 0 : metrics.scrollBarThickness));
         if (available <= 0 || !leadingColumns.includes(column)) return -1;
 
         const limit = Math.floor(available * 0.30);
@@ -262,7 +290,21 @@ Control {
             remaining -= fixed;
         }
 
-        const value = stretchColumns.includes(column) ? stretchedValueWidth(column) : preferredColumnWidth(column);
+        if (inlineFilename && table.explicitColumnWidth(visualColumn(column)) < 36) {
+            return remaining;
+        }
+
+        const flexible = stretchColumns.includes(column);
+        const value = flexible ? stretchedValueWidth(column) : preferredColumnWidth(column);
+        // In the compact review, give the spare room to Final when even the
+        // next heading would be clipped. Keep all comparison columns scrollable.
+        if (review && flexible && table.explicitColumnWidth(visualColumn(column)) < 36) {
+            const next = columnOrder.find(key => !leadingColumns.includes(key) && !omittedColumns.includes(key));
+            if (next !== undefined && remaining - value < 2 * cellPadding + textMetrics.advanceWidth(columnTitles[next])) {
+                return remaining;
+            }
+        }
+
         return Math.min(value, remaining);
     }
 
@@ -285,6 +327,7 @@ Control {
     }
 
     Keys.onPressed: function(event) {
+        root.focusReason = Qt.TabFocusReason;
         const control = Boolean(event.modifiers & Qt.ControlModifier);
         const extend = Boolean(event.modifiers & Qt.ShiftModifier);
         const page = Math.max(1, Math.floor(table.height / root.rowHeight));
@@ -401,7 +444,7 @@ Control {
                     enabled: root.sortable
                     acceptedButtons: Qt.LeftButton
                     gesturePolicy: TapHandler.DragThreshold
-                    onTapped: root.requestSort(headerCell.column)
+                    onTapped: root.requestSort(headerCell.column, Qt.MouseFocusReason)
                 }
 
                 HoverHandler { id: headerHover }
@@ -418,7 +461,7 @@ Control {
                     textFormat: Text.PlainText
                     verticalAlignment: Text.AlignVCenter
                     horizontalAlignment: root.files && headerCell.column === 0 ? Text.AlignHCenter : root.headerAlignment
-                    font.bold: root.headerBold
+                    font.weight: root.headerBold || root.albumList ? Font.DemiBold : Font.Medium
                     color: headerHover.hovered && theme.highContrast ? theme.selectedText : theme.secondary
                     elide: Text.ElideRight
                 }
@@ -447,7 +490,7 @@ Control {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 1
-            visible: root.files || root.review
+            visible: theme.highContrast && (root.files || root.review)
             color: theme.divider
         }
 
@@ -463,6 +506,11 @@ Control {
             keyNavigationEnabled: false
             columnSpacing: 0
             rowSpacing: 0
+
+            HoverHandler {
+                id: bodyHover
+                parent: table
+            }
 
             // Keep the readable viewport white while the frame and scrollbar
             // gutters use the window surface. An explicit parent prevents the
@@ -572,20 +620,25 @@ Control {
                 required property string display
                 required property string stableId
                 required property bool highlighted
-                required property bool included
                 required property var model
+                readonly property bool included: column === 0 && Boolean(model.included)
                 // Optional roles keep the generic table compatible with small
                 // standalone models while the application supplies richer
                 // explanations and semantic empty-value formatting.
-                readonly property bool placeholder: Boolean(model.placeholder)
-                readonly property string tooltip: model.tooltip === undefined ? display : model.tooltip
+                readonly property bool placeholder: !root.files && Boolean(model.placeholder)
+                // A batch tooltip can contain evidence for thousands of files.
+                // Only request it while the pointer is over this particular cell.
+                readonly property string tooltip: cellMouse.containsMouse ? model.tooltip ?? display : ""
                 readonly property string rowName: String(model.rowLabel ?? stableId)
-                readonly property bool finalChanged: Boolean(model.finalChanged)
+                readonly property bool finalChanged: !root.files && column === 4 && Boolean(model.finalChanged)
                 readonly property bool fileStatus: root.files && column === 1
                 readonly property bool statusAccent: column === 1 && (root.files || root.review) && Boolean(model.statusAccent)
                 readonly property bool fileDetail: root.files && (column === 2 || column === 3 || fileStatus)
                 readonly property bool selectedContrast: highlighted && theme.highContrast
                 readonly property bool hasAction: fileStatus && root.canToggleInclusion && width >= 90
+                readonly property int actionInset: hasAction ? reviewAction.width + reviewAction.anchors.rightMargin + 4 : 8
+                readonly property bool showStatusIcon: hasAction && width - root.cellPadding - actionInset
+                    >= 21 + Math.ceil(12 * textMetrics.averageCharacterWidth)
                 readonly property int rightInset: verticalScrollBar.size < 1 ? metrics.scrollBarThickness : 0
                 readonly property var values: root.review ? model.tagValues ?? [] : []
                 readonly property bool withFilename: column === root.subtitleColumn && root.showFilenameWithTitle
@@ -604,7 +657,8 @@ Control {
                 implicitHeight: root.rowHeight
                 // A Rectangle can inherit the application palette while its
                 // labels use a style override. Keep cell colours paired.
-                color: root.albumList ? theme.surface : highlighted ? theme.selection : theme.base
+                color: root.albumList ? theme.surface : highlighted ? theme.selection
+                    : row === root.hoveredRow ? theme.rowHover : theme.base
 
                 Rectangle {
                     visible: root.albumList
@@ -642,9 +696,11 @@ Control {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
-                    height: 1
+                    // A logical pixel alternates between one and two device
+                    // pixels at 125% scaling, making otherwise equal rows vary.
+                    height: 1 / Screen.devicePixelRatio
                     color: root.gridColour
-                    visible: root.gridLines
+                    visible: root.gridLines && !cell.highlighted
                 }
 
                 Rectangle {
@@ -656,23 +712,35 @@ Control {
                     visible: !root.albumList && cell.highlighted && root.visualColumn(cell.column) === 0
                 }
 
+                Loader {
+                    active: cell.showStatusIcon
+                    anchors.left: parent.left
+                    anchors.leftMargin: root.cellPadding
+                    anchors.verticalCenter: parent.verticalCenter
+                    sourceComponent: AppIcon {
+                        glyph: cell.statusAccent ? AppIcon.Ready : AppIcon.Pending
+                        color: cell.selectedContrast ? theme.selectedText : cell.statusAccent ? theme.accent : theme.secondary
+                    }
+                }
+
                 Column {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    readonly property int inset: root.albumList ? (disc.visible ? 46 : 18) : root.cellPadding
+                    readonly property int inset: root.albumList ? (disc.visible ? 46 : 18)
+                        : root.cellPadding + (cell.showStatusIcon ? 21 : 0)
                     spacing: root.albumList ? 3 : 1
                     visible: !cell.showInclusion && !cell.values.length
                     Label {
                         width: parent.width
                         leftPadding: parent.inset
-                        rightPadding: root.albumList ? 22 : cell.hasAction ? reviewAction.width + reviewAction.anchors.rightMargin + 4 : 8
+                        rightPadding: root.albumList ? 22 : cell.actionInset
                         text: cell.fileStatus ? cell.model.statusLabel
                             : root.files && cell.column === 3 ? cell.model.trackNumber ?? cell.display
                             : cell.withFilename && root.compactRows ? cell.rowName + "  ·  " + cell.display : cell.display
                         textFormat: Text.PlainText
-                        font.weight: cell.finalChanged || cell.statusAccent ? Font.DemiBold
-                            : cell.column === root.subtitleColumn || (root.review && cell.column === 0) ? Font.Medium : Font.Normal
+                        font.weight: cell.finalChanged || cell.statusAccent || cell.column === root.subtitleColumn
+                            || (root.review && cell.column === 0) ? Font.DemiBold : Font.Normal
                         font.pixelSize: root.font.pixelSize + (!cell.fileDetail && (root.albumList || root.files || root.review) ? 1 : 0)
                         color: cell.selectedContrast ? theme.selectedText
                             : cell.finalChanged || cell.statusAccent || (root.albumList && cell.highlighted) ? theme.accent
@@ -712,6 +780,7 @@ Control {
                             text: cell.values[index] ?? ""
                             maximumLineCount: 1
                             highlighted: cell.finalChanged
+                            onSelection: cell.highlighted
                             Layout.minimumWidth: 0
                             // Layouts round allocations to logical pixels. At
                             // fractional DPI, rounding down elides the last
@@ -739,7 +808,7 @@ Control {
                     property string clickedId: ""
 
                     onClicked: function(mouse) {
-                        root.forceActiveFocus();
+                        root.takeFocus(Qt.MouseFocusReason);
 
                         if (mouse.button === Qt.RightButton) {
                             let point = cellMouse.mapToItem(root, mouse.x, mouse.y);
@@ -782,16 +851,16 @@ Control {
                     ToolTip.visible: hovered
                     ToolTip.delay: 600
                     ToolTip.text: Accessible.name
-                    contentItem: Label {
-                        text: "›"
-                        font.pixelSize: 21
-                        verticalAlignment: Text.AlignVCenter
-                        horizontalAlignment: Text.AlignHCenter
-                        color: cell.selectedContrast ? theme.selectedText : theme.ink
+                    contentItem: Loader {
+                        active: cell.hasAction
+                        sourceComponent: AppIcon {
+                            glyph: AppIcon.SmallChevron
+                            color: cell.selectedContrast ? theme.selectedText : reviewAction.hovered ? theme.accent : theme.secondary
+                        }
                     }
                     background: Rectangle {
                         radius: 5
-                        color: parent.hovered ? theme.divider : "transparent"
+                        color: parent.hovered && !theme.highContrast ? theme.hover : "transparent"
                     }
                     onClicked: root.cellActivated(cell.stableId, cell.display, cell.column)
                 }
@@ -815,7 +884,7 @@ Control {
                     }
 
                     onClicked: {
-                        root.forceActiveFocus();
+                        root.takeFocus(Qt.MouseFocusReason);
                         root.inclusionRequested(cell.stableId, !cell.included);
                     }
                 }
@@ -823,7 +892,7 @@ Control {
                 ToolTip {
                     id: valueTip
 
-                    visible: cellMouse.containsMouse && cell.tooltip.length > 0
+                    visible: cell.tooltip.length > 0
                     delay: 900
                     width: Math.min(360, implicitWidth)
                     text: cell.tooltip.length > 300
@@ -850,7 +919,7 @@ Control {
                 parent: root
                 anchors.centerIn: parent
                 width: Math.max(0, parent.width - 32)
-                visible: table.rows === 0
+                visible: root.empty
                 text: root.emptyText
                 wrapMode: Text.WordWrap
                 horizontalAlignment: Text.AlignHCenter
@@ -873,11 +942,10 @@ Control {
         }
     }
 
-    Rectangle {
-        anchors.fill: parent
-        visible: root.activeFocus || root.presentation === DataTable.Standard
-        color: "transparent"
-        border.color: root.activeFocus ? theme.accent : theme.divider
+    TableFocus {
+        colours: theme
+        keyboardFocus: root.visualFocus
+        headerBottom: header.parent.y + header.y + header.height
     }
 
     Menu {
@@ -890,7 +958,7 @@ Control {
             height: visible ? implicitHeight : 0
             onTriggered: {
                 root.restoreDefaultSortRequested();
-                root.forceActiveFocus();
+                root.takeFocus(Qt.TabFocusReason);
                 Qt.callLater(root.revealCurrentRow);
             }
         }

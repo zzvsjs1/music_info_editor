@@ -42,8 +42,9 @@ class QuickLibrary(QObject):
 
         # The successful scan has already changed the session. Keep the folder
         # in memory even when an automatic convenience save is unsafe or fails.
+        # The backend publishes the folder with the refreshed review at scan
+        # completion. Notifying here would pair the new library with old IDs.
         host.app_settings = replace(previous, general=GeneralSettings(str(root)))
-        host.changed.emit()
 
         if host.settings_file is None or current is None:
             return ""

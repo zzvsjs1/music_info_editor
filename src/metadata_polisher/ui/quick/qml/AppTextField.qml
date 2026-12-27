@@ -9,6 +9,16 @@ TextField {
     UiMetrics { id: metrics }
     FontMetrics { id: textMetrics; font: control.font }
 
+    property alias invalid: frame.invalid
+    readonly property color errorColour: frame.errorColour
+
+    EditorFrame {
+        id: frame
+        objectName: control.objectName ? control.objectName + "Border" : ""
+        z: -1
+        editor: control
+    }
+
     leftPadding: metrics.controlHorizontalPadding
     rightPadding: metrics.controlHorizontalPadding
     topPadding: metrics.controlVerticalPadding

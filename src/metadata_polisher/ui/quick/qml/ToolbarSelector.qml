@@ -23,21 +23,20 @@ Basic.ComboBox {
         clip: true
         autoScroll: false
         font: selector.font
-        color: selector.enabled ? theme.ink : theme.secondary
+        color: selector.hovered && theme.highContrast ? theme.selectedText : selector.enabled ? theme.ink : theme.secondary
     }
-    indicator: Text {
+    indicator: AppIcon {
         anchors.right: parent.right
-        anchors.rightMargin: 8
+        anchors.rightMargin: 5
         anchors.verticalCenter: parent.verticalCenter
-        text: "›"
+        glyph: AppIcon.SmallChevron
         rotation: selector.popup.visible ? -90 : 90
-        color: theme.secondary
-        font.pixelSize: selector.font.pixelSize + 4
+        color: selector.hovered && theme.highContrast ? theme.selectedText : theme.secondary
     }
     background: Rectangle {
         radius: 6
-        color: selector.hovered ? theme.bar : theme.base
-        border.color: selector.visualFocus ? theme.accent : theme.divider
-        border.width: selector.visualFocus ? 2 : 1
+        color: selector.hovered ? theme.hover : theme.controlFill
+        border.color: selector.visualFocus ? theme.focusColour(selector.hovered) : theme.ink
+        border.width: selector.visualFocus ? 2 : theme.highContrast ? 1 : 0
     }
 }

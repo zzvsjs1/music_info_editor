@@ -31,6 +31,7 @@ from metadata_polisher.session.review_history import (
 )
 from metadata_polisher.session.review_previews import (
     ReviewFileSource,
+    checked_review_groups,
     complete_reviewed_files,
     complete_reviewed_files_by_id,
     local_reviews,
@@ -38,6 +39,7 @@ from metadata_polisher.session.review_previews import (
     rename_intent,
     revalidate_review_destinations,
     review_sources_by_id,
+    reviewed_files_by_id,
 )
 from metadata_polisher.session.state import (
     GroupState,
@@ -227,8 +229,7 @@ def _install_reviews(
             )
         groups.append(group)
 
-    updated = replace(state, groups=tuple(groups), revision=state.revision + 1)
-    return record_review_action(state, revalidate_review_destinations(updated))
+    return record_review_action(state, checked_review_groups(state, tuple(groups)), revision=state.revision + 1)
 
 
 def retain_user_decision(
@@ -870,7 +871,7 @@ def apply_rename_choices(
         skipped.extend(result.skipped)
         blocked.extend(result.blocked)
 
-    staged = record_review_action(state, replace(staged, review_undo=state.review_undo))
+    staged = record_review_action(state, staged.groups, revision=staged.revision)
     return BatchReviewResult(state=staged, affected=tuple(affected), skipped=tuple(skipped), blocked=tuple(blocked))
 
 
@@ -927,11 +928,18 @@ def aggregate_review_fields(
     if not ids or len(set(ids)) != len(ids):
         raise ValueError("Choose a non-empty selection of unique files.")
 
-    reviews = complete_reviewed_files_by_id(state, frozenset(ids))
+    selected = frozenset(ids)
+    sources = {
+        source.file_id: source.read_result
+        for group in state.groups
+        for source in group.group.files if source.file_id in selected
+    }
 
-    if not set(ids).issubset(reviews):
+    if len(sources) != len(selected):
         raise ValueError("Every selected file must still belong to this library.")
 
+    reviews = reviewed_files_by_id(state)
+    no_proposal = AggregatedValue(AggregateValueState.MISSING)
     rows = []
 
     for field in fields:
@@ -943,7 +951,18 @@ def aggregate_review_fields(
         final: list[AggregatedValue] = []
 
         for file_id in ids:
-            reviewed = reviews[file_id]
+            reviewed = reviews.get(file_id)
+            if reviewed is None or not reviewed.reviews:
+                # Unreviewed local files have no proposal or pending decision.
+                # Read the requested fields directly, including read failures.
+                # Commands still build and validate complete editable reviews.
+                source = sources[file_id]
+                value = _value_state(source.existing_value(field), source.field_states[field])
+                existing.append(value)
+                proposed.append(no_proposal)
+                final.append(value)
+                continue
+
             review = next(item for item in reviewed.reviews if item.field is field)
             proposal = review.proposals[0].value if review.proposals else None
             existing.append(_value_state(review.existing_value, review.read_state))

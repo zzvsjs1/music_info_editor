@@ -19,6 +19,16 @@ QtObject {
     readonly property color bar: highContrast ? base : dark ? "#252b31" : "#eef2f5"
     readonly property color divider: highContrast ? ink : dark ? "#37414a" : "#dce3e8"
     readonly property color secondary: highContrast ? ink : dark ? "#b4c0cb" : "#596775"
+    readonly property color controlFill: highContrast ? base : blend(base, ink, dark ? 0.11 : 0.065)
+    readonly property color hover: highContrast ? accent : blend(base, accent, dark ? 0.16 : 0.085)
+    readonly property color rowHover: highContrast ? accent : blend(base, accent, dark ? 0.10 : 0.045)
+    readonly property color rowDivider: highContrast ? ink : blend(base, ink, dark ? 0.12 : 0.075)
+
+    // A contrast theme uses the solid highlight for both hover and selection.
+    // Draw focus on those fills with the matching highlighted text colour.
+    function focusColour(onHighlight) {
+        return highContrast && onHighlight ? accentText : accent;
+    }
 
     function blend(base, ink, amount) {
         return Qt.tint(base, Qt.rgba(ink.r, ink.g, ink.b, amount));

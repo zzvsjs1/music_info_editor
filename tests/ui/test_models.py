@@ -295,7 +295,7 @@ def test_final_position_shows_the_retained_component_from_the_actual_change_set(
     assert model.index(row, 4).data() == "1/99"
 
 
-def test_models_reset_from_complete_immutable_replacements(qapp, qtbot) -> None:
+def test_models_notify_views_of_complete_immutable_replacements(qapp, qtbot) -> None:
     del qapp
     first_source = make_source("file-a", "library/A/01.flac")
     second_source = make_source("file-b", "library/B/02.flac", title="Second")
@@ -313,7 +313,8 @@ def test_models_reset_from_complete_immutable_replacements(qapp, qtbot) -> None:
     with qtbot.waitSignal(file_model.modelReset):
         file_model.set_group_state(second_group)
 
-    with qtbot.waitSignal(diff_model.modelReset):
+    # Metadata fields retain their identities when changing files.
+    with qtbot.waitSignal(diff_model.dataChanged):
         diff_model.set_file(second_source, None)
 
     assert group_model.rowCount() == 2

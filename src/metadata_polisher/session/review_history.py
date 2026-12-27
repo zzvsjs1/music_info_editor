@@ -9,8 +9,8 @@ from metadata_polisher.domain.metadata import MetadataField
 from metadata_polisher.domain.review import DecisionOrigin
 from metadata_polisher.infrastructure.settings import RenameSettings
 from metadata_polisher.session.review_previews import (
+    checked_review_groups,
     complete_reviewed_files_by_id,
-    rebuild_changed_review_groups,
     rebuild_reviewed_files,
     rename_intent,
     review_sources_by_id,
@@ -35,13 +35,16 @@ class NextReviewUndoAction:
     targets: tuple[ReviewUndoFile, ...] = ()
 
 
-def record_review_action(before: SessionState, after: SessionState) -> SessionState:
-    """Capture one complete human action, including all members of a batch."""
-    previous = complete_reviewed_files_by_id(before)
+def record_review_action(before: SessionState, groups: tuple[GroupState, ...], *, revision: int) -> SessionState:
+    """Publish one complete review action and its Undo entry as a single snapshot."""
+    # Only published reviews can contribute a change. An edit to one file
+    # must not build local review objects for every untouched library entry.
+    published = frozenset(item.file_id for group in groups for item in group.reviewed_files)
+    previous = complete_reviewed_files_by_id(before, published)
     sources = review_sources_by_id(before)
     changed: list[ReviewUndoFile] = []
 
-    for group in after.groups:
+    for group in groups:
         for reviewed in group.reviewed_files:
             old = previous.get(reviewed.file_id)
 
@@ -61,7 +64,7 @@ def record_review_action(before: SessionState, after: SessionState) -> SessionSt
     entry = ReviewUndoEntry(tuple(changed))
     history = (*before.review_undo, entry)[-REVIEW_UNDO_LIMIT:]
 
-    return replace(after, review_undo=history)
+    return replace(before, groups=groups, revision=revision, review_undo=history)
 
 
 def project_group_review_undo(
@@ -231,16 +234,12 @@ def undo_last_review_action(state: SessionState, rename_settings: RenameSettings
             continue
 
         reviewed_files = tuple(revised.get(item.file_id, item) for item in group.reviewed_files)
-        groups.append(replace(group, selected_metadata=None, reviewed_files=reviewed_files))
+        rebuilt = rebuild_reviewed_files(state, group, reviewed_files, rename_settings, rename_decisions=renames)
+        groups.append(replace(group, selected_metadata=None, reviewed_files=rebuilt, revision=group.revision + 1))
 
-    staged = replace(state, review_undo=action.history, groups=tuple(groups))
-    staged = rebuild_changed_review_groups(staged, changed_groups, rename_settings, rename_decisions=renames)
-    groups = []
-
-    for group in staged.groups:
-        if group.group.group_id in changed_groups:
-            group = replace(group, revision=group.revision + 1)
-
-        groups.append(group)
-
-    return replace(staged, revision=state.revision + 1, groups=tuple(groups))
+    # Resolve reservations against the complete restored batch before the
+    # session checks every media path. No intermediate state is observable.
+    return replace(
+        state, groups=checked_review_groups(state, tuple(groups)),
+        review_undo=action.history, revision=state.revision + 1,
+    )

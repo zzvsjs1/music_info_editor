@@ -6,12 +6,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPersistentModelIndex, Qt
+from PySide6.QtTest import QSignalSpy
 
 from metadata_polisher.domain.metadata import FieldReadState, MetadataField
 from metadata_polisher.execution.cancellation import OperationCancelledError
 from metadata_polisher.execution.events import FileStageChanged, FileTransactionStage, OperationProgress
-from metadata_polisher.session.state import GroupSelection, SessionState
+from metadata_polisher.session.state import GroupSelection, SessionState, mark_groups_requires_rescan
 from tests.ui.helpers import ControlledExecutor, make_group
 
 
@@ -43,6 +44,91 @@ def test_selection_inclusion_and_qml_roles_are_independent(backend):
     assert backend.files.index(1, 0).data(roles[b"included"]) is True
     assert backend.files.index(0, 0).data(roles[b"highlighted"]) is True
     assert backend.review.index(0, 0).data(roles[b"stableId"]) == "title"
+
+
+def test_album_navigation_preserves_unchanged_album_rows_and_updates_the_highlight(backend):
+    from metadata_polisher.ui.quick.models import QuickTableModel
+
+    state = backend.session_state
+    backend.set_state(replace(state, groups=(*state.groups, make_group("other", "third", "Third"))))
+    album = QPersistentModelIndex(backend.albumModel.index(0, 0))
+    assert album.data(QuickTableModel.HIGHLIGHTED)
+    backend.selectGroup("other")
+    assert album.isValid()
+    assert not album.data(QuickTableModel.HIGHLIGHTED)
+    assert backend.albumModel.index(1, 0).data(QuickTableModel.HIGHLIGHTED)
+    assert backend.files.visible_ids() == ("third",)
+
+
+def test_review_retains_field_indexes_and_only_publishes_changed_values(backend):
+    backend.selectFile("first", False)
+    title = QPersistentModelIndex(backend.review.index(0, 4))
+    changes = QSignalSpy(backend.review.dataChanged)
+    backend.setIncluded("second", True)
+    assert title.isValid() and title.data() == "First title"
+    assert changes.count() == 0
+
+    backend.moveFile(1)
+    assert title.isValid() and title.data() == "Second title"
+    assert changes.count() > 0
+    backend.clearSelection()
+    assert not title.isValid()
+
+
+def test_moving_highlight_in_group_scope_does_not_rebuild_batch_details(backend, monkeypatch):
+    from metadata_polisher.ui.models import diff_model
+
+    calls = []
+    original = diff_model.aggregate_review_fields
+
+    def aggregate(state, file_ids, fields):
+        calls.append(file_ids)
+        return original(state, file_ids, fields)
+
+    monkeypatch.setattr(diff_model, "aggregate_review_fields", aggregate)
+    backend.setReviewScope("group")
+    assert backend.review.index(0, 4).data() == "Mixed values"
+    backend.selectFile("first", False)
+    backend.moveFile(1)
+    backend.setIncluded("second", True)
+    assert backend.selectedFileIds == ["second"]
+    assert backend.scopeFileIds == ["first", "second"]
+    assert calls == [("first", "second")]
+
+    # A new snapshot with the same IDs must still replace the old values.
+    backend.selectField("title")
+    assert backend.beginEdit() and backend.commitEdit("Both")
+    assert backend.review.index(0, 4).data() == "Both"
+
+
+def test_undo_availability_reuses_only_the_current_session_snapshot(backend, monkeypatch):
+    from metadata_polisher.ui.quick import backend as module
+
+    original = module.review_undo_targets
+    checks = []
+
+    def checked_targets(state):
+        checks.append(state)
+        return original(state)
+
+    monkeypatch.setattr(module, "review_undo_targets", checked_targets)
+    backend.selectFile("first", False)
+    backend.selectField("title")
+    assert backend.beginEdit() and backend.commitEdit("Updated")
+    assert backend.canUndo
+    edited = backend.session_state
+    backend.moveFile(1)
+    backend.setIncluded("second", True)
+    assert backend.canUndo
+    assert checks == [edited]
+
+    # The same history cannot restore a file after its group needs a rescan.
+    backend.set_state(mark_groups_requires_rescan(edited, ("album",)))
+    assert not backend.canUndo
+    backend.set_state(edited)
+    assert backend.canUndo
+    backend.undo()
+    assert not backend.canUndo
 
 
 def test_manual_edit_uses_session_validation_and_undo_preserves_selection(backend):
@@ -140,9 +226,18 @@ def test_scan_is_read_only_and_clears_old_choices_only_on_success(backend, qtbot
     assert not backend.beginEdit()
     backend.setIncluded("second", True)
     assert backend.includedFileIds == ["first"]
+    published_scopes = []
+
+    def observe_replacement():
+        if backend.session_state.root == tmp_path:
+            published_scopes.append(backend.scopeFileIds)
+
+    backend.changed.connect(observe_replacement)
     backend.executor.run_next()
     qtbot.waitUntil(lambda: not backend.busy)
+    backend.changed.disconnect(observe_replacement)
 
+    assert published_scopes and all(not ids for ids in published_scopes)
     assert backend.session_state.root == tmp_path
     assert backend.files.rowCount() == 1
     assert backend.files.index(0, 2).data() == source.name
@@ -173,6 +268,7 @@ def test_cancelled_scan_keeps_the_previous_session(backend, qtbot, tmp_path):
     backend.setIncluded("second", True)
     backend.setReviewScope("library")
     backend.selectField("composers")
+    scope_changes = QSignalSpy(backend.scopeFileIdsChanged)
     assert backend.scan(str(tmp_path), True)
     backend.cancelScan()
     backend.executor.run_next()
@@ -181,6 +277,8 @@ def test_cancelled_scan_keeps_the_previous_session(backend, qtbot, tmp_path):
     assert backend.includedFileIds == ["second"]
     assert backend.selectedFileIds == ["first"]
     assert backend.reviewScope == "library"
+    assert backend.scopeFileIds == ["first", "second"]
+    assert scope_changes.count() == 0
     assert backend.selectedFields == ["composers"]
     assert "cancel" in backend.status.lower()
 

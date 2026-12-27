@@ -16,6 +16,8 @@ ApplicationWindow {
     visible: settings.opened
     modality: Qt.WindowModal
     flags: Qt.Dialog
+    color: theme.surface
+    AppTheme { id: theme; target: root }
 
     // Network controls belong to one form even though the route explanation
     // separates its two grids. Align both control columns against the widest
@@ -138,50 +140,54 @@ ApplicationWindow {
         SettingsFieldError { field: numberField.field }
     }
 
-    // Qt Quick's Windows style does not supply a TabButton. Keep the tab
-    // outline and colours tied to the platform palette, including dark mode.
+    // Keep the platform tab behaviour. The underline marks the active page
+    // independently of keyboard focus and does not change the tab width.
     component SettingsTabButton: TabButton {
         id: tab
         width: implicitWidth
+        implicitHeight: Math.max(metrics.controlMinimumHeight, implicitContentHeight + topPadding + bottomPadding)
+        hoverEnabled: true
+        font.weight: Font.Medium
         leftPadding: 9
         rightPadding: 9
-        topPadding: 5
-        bottomPadding: 5
+        topPadding: metrics.controlVerticalPadding
+        bottomPadding: metrics.controlVerticalPadding
 
         contentItem: Text {
             text: tab.text
             font: tab.font
-            color: tab.enabled ? root.palette.windowText : root.palette.placeholderText
+            color: tab.hovered && theme.highContrast ? theme.selectedText : tab.checked ? theme.accent : theme.ink
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
         }
 
-        background: Item {
-            Rectangle {
-                anchors.fill: parent
-                color: tab.checked ? root.palette.base
-                    : tab.hovered ? root.palette.button : root.palette.window
-                border.color: root.palette.mid
-            }
+        background: Rectangle {
+            radius: 6
+            color: tab.hovered ? theme.hover : "transparent"
+            border.color: tab.visualFocus ? theme.focusColour(tab.hovered) : theme.ink
+            border.width: tab.visualFocus ? 2 : theme.highContrast ? 1 : 0
 
-            // The active tab opens onto the page instead of closing its lower
-            // edge with another line.
             Rectangle {
-                x: 1
-                width: Math.max(0, parent.width - 2)
-                height: 1
+                x: tab.leftPadding
+                width: tab.availableWidth
+                height: 3
+                radius: 1.5
                 anchors.bottom: parent.bottom
-                color: root.palette.base
+                color: tab.hovered && theme.highContrast ? theme.selectedText : theme.accent
                 visible: tab.checked
             }
+        }
+    }
 
-            Rectangle {
-                anchors.fill: parent
-                anchors.margins: 3
-                color: "transparent"
-                border.color: root.palette.highlight
-                visible: tab.visualFocus
-            }
+    component TabStep: ActionButton {
+        id: step
+        required property bool forward
+        implicitWidth: metrics.buttonMinimumHeight
+        flat: true
+        contentItem: AppIcon {
+            glyph: AppIcon.SmallChevron
+            rotation: step.forward ? 0 : 180
+            color: !step.enabled ? step.palette.buttonText : step.selected ? theme.selectedText : theme.ink
         }
     }
 
@@ -287,11 +293,11 @@ ApplicationWindow {
             spacing: metrics.spacingSmall
             readonly property bool overflowing: tabs.contentWidth > width
 
-            ToolButton {
+            TabStep {
                 objectName: "previousSettingsTab"
                 visible: tabStrip.overflowing
                 enabled: tabs.currentIndex > 0
-                text: "‹"
+                forward: false
                 Accessible.name: "Previous settings tab"
                 ToolTip.visible: hovered
                 ToolTip.text: "Previous settings tab (Ctrl+Shift+Tab)"
@@ -305,14 +311,7 @@ ApplicationWindow {
                 Layout.minimumWidth: 0
                 clip: true
 
-                background: Item {
-                    Rectangle {
-                        anchors.bottom: parent.bottom
-                        width: parent.width
-                        height: 1
-                        color: root.palette.mid
-                    }
-                }
+                background: Item { }
 
                 onCurrentIndexChanged: Qt.callLater(function() {
                     // Layout polish can follow the click/key event. Reveal the
@@ -353,11 +352,11 @@ ApplicationWindow {
                 }
             }
 
-            ToolButton {
+            TabStep {
                 objectName: "nextSettingsTab"
                 visible: tabStrip.overflowing
                 enabled: tabs.currentIndex < tabs.count - 1
-                text: "›"
+                forward: true
                 Accessible.name: "Next settings tab"
                 ToolTip.visible: hovered
                 ToolTip.text: "Next settings tab (Ctrl+Tab)"
@@ -830,8 +829,10 @@ ApplicationWindow {
                             - toolsHeader.implicitHeight - toolName.implicitHeight
                             - toolActions.implicitHeight - toolsHelp.implicitHeight
                             - 4 * metrics.formRowSpacing)
-                        color: root.palette.base
-                        border.color: root.palette.mid
+                        color: theme.base
+                        radius: 6
+                        border.width: theme.highContrast ? 1 : 0
+                        border.color: theme.ink
 
                         // A plain item accepts a custom white viewport under the
                         // native Windows style, which disallows replacing Frame's

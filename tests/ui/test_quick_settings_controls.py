@@ -10,6 +10,7 @@ from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 
 from metadata_polisher.ui.quick.settings import QuickSettings
+from tests.ui.rendering import wait_for_frame, window_image_scale
 from tests.ui.test_quick_settings import Host
 
 
@@ -129,6 +130,63 @@ def test_network_rows_share_readable_control_targets_and_gaps(settings_controls_
 
     left_edges = [control.mapToScene(QPointF()).x() for control in controls]
     assert max(left_edges) - min(left_edges) <= 1
+
+
+def test_number_inputs_keep_even_edges_and_native_stepping(settings_controls_scene):
+    window, _host, facade = settings_controls_scene
+    window.setProperty("font", QFont("Segoe UI", 14))
+    window.resize(760, 490)
+    track = _item(window, "settingsTrackDigits")
+    _item(window, "settingsTemplate").forceActiveFocus()
+    wait_for_frame(window)
+
+    if track.property("framedEditor"):
+        # At 150% scaling the native embedded editor could paint a black
+        # top edge and lose its bottom edge. Allow for subpixel alignment.
+        image = window.grabWindow()
+        sx, sy = window_image_scale(window, image)
+        for box in (track, _item(window, "settingsDiscDigits")):
+            origin = box.mapToScene(QPointF(box.width() / 2, 0))
+            x, top = round(origin.x() * sx), round(origin.y() * sy)
+            bottom = round((origin.y() + box.height()) * sy) - 1
+            inside = image.pixelColor(x, (top + bottom) // 2).lightness()
+            edges = [
+                max(abs(image.pixelColor(x, y + dy).lightness() - inside) for dy in range(-1, 2))
+                for y in (top, bottom)
+            ]
+            assert min(edges) > 10
+            assert min(edges) >= max(edges) * 0.7
+
+    original = track.property("value")
+    track.forceActiveFocus()
+    QTest.keyClick(window, Qt.Key.Key_Up)
+    assert track.property("value") == facade.draft["trackDigits"] == original + 1
+
+
+def test_disabled_login_inputs_use_the_same_surface_as_the_disabled_host(settings_controls_scene):
+    window, _host, _facade = settings_controls_scene
+    window.setProperty("font", QFont("Segoe UI", 14))
+    window.resize(800, 640)
+    _item(window, "settingsTabs").setProperty("currentIndex", 2)
+    wait_for_frame(window)
+    image = window.grabWindow()
+    sx, sy = window_image_scale(window, image)
+
+    def fill(label):
+        field = _label_and_control(window, label)[1]
+        assert not field.isEnabled()
+        # Away from placeholder text and corners, disabled empty inputs
+        # should not acquire the blue highlight of a selected value.
+        point = field.mapToScene(QPointF(field.width() * 0.9, field.height() / 2))
+        return image.pixelColor(round(point.x() * sx), round(point.y() * sy))
+
+    assert fill("HTTP proxy host") == fill("Session proxy username") == fill("Session proxy password")
+
+
+def test_settings_tabs_match_the_minimum_action_height(settings_controls_scene):
+    window, _host, _facade = settings_controls_scene
+    for name in ("renamingTab", "providersTab", "networkTab", "outputTab", "externalToolsTab"):
+        assert _item(window, name).height() >= 36, name
 
 
 def test_every_settings_page_uses_the_shared_single_line_control_size(settings_controls_scene, qtbot):

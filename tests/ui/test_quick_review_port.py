@@ -224,6 +224,7 @@ def test_read_only_field_activation_opens_copyable_details(scene, qtbot, activat
     assert not interface.includedFileIds and not interface.executor.pending
     QTest.keyClick(review, Qt.Key.Key_Escape)
     qtbot.waitUntil(table.hasActiveFocus)
+    assert table.property("visualFocus")
     assert not details.isVisible()
     assert review.isVisible()
 

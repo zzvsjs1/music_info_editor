@@ -157,7 +157,12 @@ def test_placeholder_cells_retain_selection_contrast_and_full_tooltip(review_col
     existing = cells[2]
     assert existing.property("display") == "Empty"
     assert existing.property("placeholder") is True
-    assert existing.property("tooltip")
+    # Do not transfer all of a batch's per-file evidence for every cell on
+    # each selection change. Only the hovered value needs that full string.
+    QTest.mouseMove(window, QPointF(8, 8).toPoint())
+    qtbot.waitUntil(lambda: existing.property("tooltip") == "", timeout=500)
+    QTest.mouseMove(window, existing.mapToScene(QPointF(12, 12)).toPoint())
+    qtbot.waitUntil(lambda: "Read state:" in existing.property("tooltip"), timeout=500)
 
     label = next(item for item in visual_items(existing) if item.property("text") == "Empty")
     muted = label.property("color")

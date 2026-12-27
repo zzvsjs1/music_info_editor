@@ -180,7 +180,7 @@ ApplicationWindow {
 
     onLoadedRootChanged: restoreLoadedPath()
 
-    function focusAlbumTracks(groupId) {
+    function focusAlbumTracks(groupId, reason) {
         if (!groupId.length) {
             return;
         }
@@ -194,7 +194,7 @@ ApplicationWindow {
                 backend.moveFile(1);
             }
 
-            fileTable.forceActiveFocus();
+            fileTable.takeFocus(reason);
         }
     }
 
@@ -270,7 +270,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+L"
-        enabled: window.ownsShortcuts && window.interactionEnabled && backend.lookupUi.canFind
+        enabled: window.ownsShortcuts && findSelectedAction.enabled
         onActivated: backend.lookupUi.findSelected()
     }
 
@@ -342,7 +342,7 @@ ApplicationWindow {
                 implicitWidth: 1
                 // Keep the divider fine without making it a one-pixel drag target.
                 containmentMask: Item { x: -3; width: 7; height: mainSplitter.height }
-                color: SplitHandle.hovered || SplitHandle.pressed ? theme.accent : theme.divider
+                color: SplitHandle.hovered || SplitHandle.pressed ? theme.accent : theme.highContrast ? theme.ink : theme.surface
             }
 
             ColumnLayout {
@@ -377,10 +377,10 @@ ApplicationWindow {
                     headerAlignment: Qt.AlignLeft
                     tableName: "Albums"
                     currentRowName: backend.currentAlbumTitle
-                    emptyText: backend.libraryLoaded ? "No albums found." : "Choose a folder and scan it to see albums."
+                    emptyText: backend.libraryLoaded ? "No albums found." : "Albums from your folder will appear here."
                     onRowSelected: function(id, toggle, extend) { backend.selectGroupExtended(id, toggle, extend); }
-                    onCellActivated: function(id) { window.focusAlbumTracks(id); }
-                    onActivateRequested: window.focusAlbumTracks(backend.groupId)
+                    onCellActivated: function(id) { window.focusAlbumTracks(id, Qt.MouseFocusReason); }
+                    onActivateRequested: window.focusAlbumTracks(backend.groupId, Qt.TabFocusReason)
                     onMoveExtendedRequested: function(delta, extend, additive) { backend.moveGroup(delta, extend, additive); }
                     onSelectAllRequested: backend.selectAllGroups()
                     onClearSelectionRequested: backend.clearGroupSelection()
@@ -430,7 +430,9 @@ ApplicationWindow {
                             model: backend.lookupUi.languageChoices
                             textRole: "label"
                             valueRole: "value"
-                            currentIndex: indexOfValue(backend.lookupUi.language)
+                            // indexOfValue is unavailable until the native
+                            // control completes, including on the first scan.
+                            currentIndex: model.findIndex(choice => choice.value === backend.lookupUi.language)
                             enabled: window.interactionEnabled && backend.groupId.length > 0
                             Accessible.name: "Metadata language preference"
                             ToolTip.visible: hovered
@@ -485,6 +487,7 @@ ApplicationWindow {
 
                     ActionButton {
                         objectName: "findSelectedButton"
+                        glyph: filesPane.width >= 620 ? AppIcon.Search : -1
                         text: backend.selectedGroupIds.length > 1 ? "Find for selected" : "Find metadata"
                         Accessible.name: findSelectedAction.text
                         enabled: findSelectedAction.enabled
@@ -495,15 +498,60 @@ ApplicationWindow {
 
                     ActionButton {
                         objectName: "openReviewButton"
+                        glyph: filesPane.width >= 620 ? AppIcon.Review : -1
                         text: "Metadata review"
                         enabled: window.interactionEnabled && backend.libraryLoaded
                         onClicked: window.openReview()
                     }
                 }
 
+                Item {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    visible: !backend.libraryLoaded
+                    Column {
+                        width: parent.width - 36
+                        anchors.centerIn: parent
+                        spacing: metrics.controlSpacing
+                        visible: !backend.busy
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 64
+                            height: 64
+                            radius: 32
+                            color: theme.selection
+                            AppIcon {
+                                anchors.centerIn: parent
+                                glyph: AppIcon.Folder
+                                color: theme.highContrast ? theme.selectedText : theme.accent
+                                scale: 2
+                            }
+                        }
+                        Label {
+                            width: parent.width
+                            topPadding: metrics.spacing
+                            horizontalAlignment: Text.AlignHCenter
+                            font.pixelSize: Math.max(18, window.font.pixelSize + 5)
+                            font.weight: Font.DemiBold
+                            color: theme.ink
+                            text: libraryBar.path.trim().length ? "Scan your music folder" : "Choose a music folder"
+                        }
+                        Label {
+                            objectName: "firstScanHint"
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.WordWrap
+                            color: theme.secondary
+                            text: libraryBar.path.trim().length ? "Select Scan or press Enter in the folder field."
+                                : "Select Browse, or paste a path above and press Enter."
+                        }
+                    }
+                }
+
                 DataTable {
                     id: fileTable
                     objectName: "fileTable"
+                    visible: backend.libraryLoaded
                     presentation: DataTable.Files
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -532,15 +580,17 @@ ApplicationWindow {
                     canToggleInclusion: backend.groupId.length > 0
                     columnWidths: scaledWidths(metrics.fileColumns)
                     hiddenColumns: metrics.hiddenFileColumns
-                    columnOrder: [0, 3, 5, 2, 1, 4]
-                    leadingColumns: [0, 3, 5]
+                    // Once the title also identifies the file, prioritise
+                    // Status and its review action over repeating that name.
+                    columnOrder: showFilenameWithTitle ? [0, 3, 5, 1, 2, 4] : [0, 3, 5, 2, 1, 4]
+                    leadingColumns: showFilenameWithTitle ? [0, 3, 5, 1] : [0, 3, 5]
                     leadingValueColumn: 5
                     stretchColumns: [5]
                     subtitleColumn: 5
                     compactRows: window.compactHeight
-                    showFilenameWithTitle: width < 650
-                    emptyText: backend.libraryLoaded && backend.albumModel.rowCount() > 0
-                        ? "Select an album to see its files." : ""
+                    showFilenameWithTitle: width < preferredVisibleColumnsWidth && !hiddenColumns.includes(5)
+                    emptyText: groupTable.empty ? "No files to display."
+                        : backend.albumCount ? "Select an album to see its files." : "Select Unsupported files to see the list."
                     onRowSelected: function(id, toggle, extend) { backend.selectFileExtended(id, toggle, extend); }
                     onCellActivated: function(id, value, column) {
                         if (column === 0) {
@@ -638,7 +688,7 @@ ApplicationWindow {
                         color: theme.secondary
                         elide: Text.ElideRight
                         ToolTip.visible: summaryHover.hovered
-                        ToolTip.text: text + "\n" + backend.scanSummary + "\n" + backend.summary
+                        ToolTip.text: summaryHover.hovered ? text + "\n" + backend.scanSummary + "\n" + backend.summary : ""
                         HoverHandler { id: summaryHover }
                     }
                 }
@@ -743,7 +793,7 @@ ApplicationWindow {
                 Label {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    text: !backend.libraryLoaded ? "Choose a folder to get started."
+                    text: !backend.libraryLoaded ? "Scanning reads tags without changing your files."
                         : backend.applyUi.canApply ? backend.changesToApplySummary : backend.applyUi.guidance
                     color: theme.secondary
                     textFormat: Text.PlainText
@@ -763,6 +813,8 @@ ApplicationWindow {
                 ActionButton {
                     objectName: "applySelectedButton"
                     highlighted: true
+                    glyph: AppIcon.Forward
+                    trailingIcon: true
                     Layout.minimumWidth: 156
                     text: "Review && Apply…"
                     Accessible.name: "Review & Apply"
@@ -1112,7 +1164,7 @@ ApplicationWindow {
                 // confirmation or moving its explicit choices out of reach.
                 TextArea {
                     objectName: "discardWorkDescription"
-                    text: backend.pendingWorkDescription
+                    text: discardDialog.visible ? backend.pendingWorkDescription : ""
                     readOnly: true
                     selectByMouse: true
                     wrapMode: TextEdit.WrapAnywhere

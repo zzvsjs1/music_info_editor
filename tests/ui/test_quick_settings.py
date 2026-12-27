@@ -498,6 +498,9 @@ def test_evidence_window_retains_zero_reasons_and_copyable_full_details(qapp, qt
         assert not window.property("visible")
         window.show()
         table = window.findChild(QObject, "matchEvidenceTable")
+        window.requestActivate()
+        qtbot.waitUntil(lambda: table.property("activeFocus"))
+        assert table.property("visualFocus"), table.property("focusReason")
         assert table.property("count") == 2
         table.setProperty("currentIndex", 1)
         details = window.findChild(QObject, "matchEvidenceDetails")

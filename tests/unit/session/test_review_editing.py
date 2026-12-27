@@ -47,7 +47,9 @@ from metadata_polisher.session.review_editing import (
     accept_safe_additions,
     apply_batch_review,
     apply_field_decision,
+    apply_rename_choices,
     set_rename_decision,
+    undo_last_review_action,
 )
 from metadata_polisher.session.state import (
     GroupSelection,
@@ -292,6 +294,25 @@ def test_reviewed_disc_updates_default_preview_and_filename_decision_is_independ
     assert change_set(rejected).final_metadata == change_set(renamed).final_metadata
 
 
+def test_swapping_competing_rename_choices_restores_the_reservation_in_one_undo() -> None:
+    first, second = make_source("a.flac"), make_source("b.flac")
+    settings = RenameSettings(template="%title%")
+    initial = set_rename_decision(
+        make_local_session(first, second), "album", (first.file_id,), RenameDecision.APPLY_RENAME, settings,
+    )
+
+    swapped = apply_rename_choices(initial, (second.file_id,), (first.file_id,), settings)
+    assert not swapped.blocked
+    assert not change_set(swapped.state, 0).rename_requested
+    assert change_set(swapped.state, 1).rename_change is not None
+    assert change_set(swapped.state, 1).status is not ChangeSetStatus.BLOCKED
+
+    restored = undo_last_review_action(swapped.state, settings)
+    assert restored.review_undo == initial.review_undo
+    assert change_set(restored, 0) == change_set(initial)
+    assert not change_set(restored, 1).rename_requested
+
+
 def test_duplicate_planned_destinations_block_both_files_and_rebuild_after_edit() -> None:
     state = make_local_session(make_source("a.flac"), make_source("b.flac"))
     ids = tuple(source.file_id for source in state.groups[0].group.files)
@@ -395,6 +416,17 @@ def test_releasing_a_cross_group_destination_clears_the_other_groups_blocker():
     assert change_set(released).rename_change is not None
     assert ChangeIssueCode.DESTINATION_COLLISION not in {issue.code for issue in change_set(released).validation.issues}
 
+    # Reinstating the second reservation must also block the first group.
+    restored = undo_last_review_action(released, settings)
+    for original, current in zip(queued.groups, restored.groups, strict=True):
+        assert current.reviewed_files == original.reviewed_files
+
+    cancelled = undo_last_review_action(restored, settings)
+    for group in cancelled.groups:
+        changes = group.reviewed_files[0].change_set
+        assert changes is not None and not changes.rename_requested
+        assert ChangeIssueCode.DESTINATION_COLLISION not in {issue.code for issue in changes.validation.issues}
+
 
 @pytest.mark.parametrize("operation", ["field", "rename", "bulk"])
 @pytest.mark.parametrize("blocked_reason", ["busy", "rescan"])
@@ -416,6 +448,21 @@ def test_review_transforms_reject_busy_or_stale_groups(operation: str, blocked_r
             set_rename_decision(state, "album", (file_id,), RenameDecision.APPLY_RENAME, RenameSettings())
         else:
             accept_safe_additions(state, "album", RenameSettings())
+
+
+def test_edit_and_undo_keep_a_whitespace_only_source_title_as_evidence() -> None:
+    source = make_source(metadata=MetadataSnapshot(title=" \t "))
+    settings = RenameSettings()
+    edited = apply_field_decision(
+        make_local_session(source), "album", source.file_id, MetadataField.TITLE,
+        FieldDecisionKind.USE_MANUAL, settings, manual_value="Overture",
+    )
+    assert field_review(edited, MetadataField.TITLE).existing_value == " \t "
+    assert change_set(edited).final_metadata.title == "Overture"
+
+    restored = undo_last_review_action(edited, settings)
+    assert change_set(restored).final_metadata.title == " \t "
+    assert not change_set(restored).metadata_changes
 
 
 def test_blank_manual_value_is_rejected_instead_of_clearing_the_field() -> None:

@@ -123,7 +123,8 @@ Item {
                             comparisonList.positionViewAtIndex(comparisonList.currentIndex, ListView.Contain);
                             comparisonList.forceActiveFocus();
                         } else if (comparisonList.currentItem) {
-                            comparisonList.detailsRequested(comparisonList.currentItem.modelData.id);
+                            comparisonList.detailsRequested(comparisonList.currentItem.modelData.id,
+                                visualFocus ? Qt.TabFocusReason : Qt.MouseFocusReason);
                         }
                     }
                 }
@@ -148,10 +149,10 @@ Item {
                 Layout.fillHeight: true
                 visible: !summaryWindow.tableMode
                 model: summaryTable.displayRows
-                onDetailsRequested: function(fileId) {
+                onDetailsRequested: function(fileId, reason) {
                     summaryTable.currentId = fileId;
                     summaryWindow.tableMode = true;
-                    summaryTable.forceActiveFocus();
+                    summaryTable.forceActiveFocus(reason);
                     Qt.callLater(summaryTable.positionCurrentRow);
                 }
             }
@@ -248,6 +249,7 @@ Item {
 
     ApplicationWindow {
         id: resultsWindow
+        color: palette.base
         objectName: "applyResultsWindow"
         title: "Apply results"
         width: Math.min(1080, Screen.desktopAvailableWidth - metrics.screenHorizontalMargin)
@@ -308,6 +310,7 @@ Item {
 
     ApplicationWindow {
         id: renameWindow
+        color: palette.base
         objectName: "renameFilesWindow"
         title: "Rename files"
         width: Math.min(1050, Screen.desktopAvailableWidth - metrics.screenHorizontalMargin)
@@ -337,6 +340,7 @@ Item {
 
             Label {
                 Layout.fillWidth: true
+                font.weight: Font.DemiBold
                 text: owner.apply.renameRemovesOnly ? "The files will keep their current names."
                                                   : "Tick the files to rename. The next step shows all included files and tag changes."
                 wrapMode: Text.WordWrap
@@ -360,7 +364,7 @@ Item {
                 preferenceKey: "RenameFilesDialog/renameFilesTable"
                 gridLines: true
                 columns: [
-                    {key: "included", label: "Rename", width: 65, checkable: true},
+                    {key: "included", label: "Rename", width: 96, checkable: true},
                     {key: "current", label: "Current file", width: 230},
                     {key: "preview", label: "Preview", width: 290},
                     {key: "validation", label: "Validation", width: 300}
@@ -391,6 +395,7 @@ Item {
 
     ApplicationWindow {
         id: previewsWindow
+        color: palette.base
         objectName: "renamePreviewsWindow"
         title: "Filename previews"
         width: Math.min(1000, Screen.desktopAvailableWidth - metrics.screenHorizontalMargin)

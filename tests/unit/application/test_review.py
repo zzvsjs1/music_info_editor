@@ -199,6 +199,35 @@ def test_default_hybrid_policy_covers_each_design_table_row(
     assert (state.selected_proposal is not None) is (expected_decision is FieldDecisionKind.USE_PROPOSAL)
 
 
+def test_local_fields_reuse_only_the_ranking_with_no_language_evidence(monkeypatch):
+    from metadata_polisher.application import review
+
+    calls = []
+    profile = review.build_language_profile
+
+    def record(texts):
+        calls.append(tuple(texts))
+        return profile(texts)
+
+    monkeypatch.setattr(review, "build_language_profile", record)
+
+    def local(**options):
+        return build_field_review_state(
+            field=MetadataField.TITLE, read_state=FieldReadState.PRESENT,
+            existing_value="Original", proposals=(), **options,
+        )
+
+    assert local().reason_codes == (ReviewReasonCode.LANGUAGE_UNAVAILABLE, ReviewReasonCode.NO_PROPOSAL)
+    assert calls == []
+    assert ReviewReasonCode.LANGUAGE_OVERRIDE in local(preferred_language="en").reason_codes
+    local(local_texts=("Original",))
+    local(language_profile_texts=("Album",))
+    assert calls == [("Original",), ("Album",)]
+
+    with pytest.raises(TypeError, match="local_texts"):
+        local(local_texts="")
+
+
 def test_missing_non_confident_proposal_remains_unresolved() -> None:
     state = build_field_review_state(
         field=MetadataField.TITLE,

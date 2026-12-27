@@ -7,15 +7,15 @@ import QtQuick.Layouts
 ListView {
     id: list
     required property QtObject theme
-    signal detailsRequested(string fileId)
+    signal detailsRequested(string fileId, int reason)
 
     clip: true
     activeFocusOnTab: true
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: AppScrollBar { }
     Accessible.name: "Changes by file"
-    Keys.onReturnPressed: if (currentItem) detailsRequested(currentItem.modelData.id)
-    Keys.onEnterPressed: if (currentItem) detailsRequested(currentItem.modelData.id)
+    Keys.onReturnPressed: if (currentItem) detailsRequested(currentItem.modelData.id, Qt.TabFocusReason)
+    Keys.onEnterPressed: if (currentItem) detailsRequested(currentItem.modelData.id, Qt.TabFocusReason)
     // A single file can be taller than the viewport when a field is long.
     Keys.onPressed: function(event) {
         if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
@@ -47,6 +47,7 @@ ListView {
             textFormat: Text.PlainText
             wrapMode: Text.WrapAnywhere
             font.italic: cell.empty
+            font.weight: cell.finalValue && !cell.empty ? Font.DemiBold : Font.Normal
             color: cell.empty ? list.theme.secondary : cell.finalValue ? list.theme.accent : list.theme.ink
         }
 
@@ -84,9 +85,13 @@ ListView {
             width: parent.width
             height: Math.max(56, implicitHeight + 12)
             spacing: 8
+            AppIcon {
+                Layout.leftMargin: 12
+                glyph: AppIcon.MusicFile
+                color: list.theme.secondary
+            }
             Label {
                 Layout.fillWidth: true
-                Layout.leftMargin: 12
                 text: file.modelData.file
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
@@ -104,7 +109,7 @@ ListView {
                 flat: true
                 text: "Details"
                 Accessible.name: "Show full details for " + file.modelData.file
-                onClicked: list.detailsRequested(file.modelData.id)
+                onClicked: list.detailsRequested(file.modelData.id, visualFocus ? Qt.TabFocusReason : Qt.MouseFocusReason)
             }
         }
 
@@ -113,7 +118,8 @@ ListView {
             width: parent.width
             height: Math.max(34, headings.implicitHeight + 12)
             color: list.theme.surface
-            border.color: list.theme.divider
+            border.width: list.theme.highContrast ? 1 : 0
+            border.color: list.theme.ink
             Row {
                 id: headings
                 anchors.verticalCenter: parent.verticalCenter
@@ -125,6 +131,7 @@ ListView {
                         width: index === 0 ? file.nameWidth : file.valueWidth
                         leftPadding: 12
                         text: modelData
+                        font.weight: Font.Medium
                         color: list.theme.secondary
                     }
                 }
@@ -133,13 +140,17 @@ ListView {
 
         Repeater {
             model: file.modelData.changes
-            Rectangle {
+            Item {
                 id: change
                 required property var modelData
                 width: file.width
                 height: Math.max(48, comparison.implicitHeight + 24)
-                color: list.theme.base
-                border.color: list.theme.divider
+                Rectangle {
+                    anchors.bottom: parent.bottom
+                    width: parent.width
+                    height: 1 / Screen.devicePixelRatio
+                    color: list.theme.rowDivider
+                }
                 Row {
                     id: comparison
                     anchors.verticalCenter: parent.verticalCenter
@@ -150,6 +161,7 @@ ListView {
                         anchors.verticalCenter: parent.verticalCenter
                         text: change.modelData.field
                         wrapMode: Text.WordWrap
+                        font.weight: Font.DemiBold
                         color: list.theme.ink
                     }
 

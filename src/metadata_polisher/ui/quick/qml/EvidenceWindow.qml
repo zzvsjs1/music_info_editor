@@ -27,7 +27,7 @@ ApplicationWindow {
 
     onVisibleChanged: {
         if (visible) {
-            evidenceTable.forceActiveFocus()
+            evidenceTable.forceActiveFocus(Qt.TabFocusReason)
         }
     }
 
@@ -61,6 +61,12 @@ ApplicationWindow {
         RowTable {
             id: evidenceTable
             objectName: "matchEvidenceTable"
+            // Window activation can override the original Tab focus reason.
+            // Until a reason is selected, this is the only cue for navigation.
+            onActiveFocusChanged: {
+                if (activeFocus && currentIndex < 0)
+                    focusReason = Qt.TabFocusReason
+            }
             Layout.fillWidth: true
             Layout.fillHeight: true
             layout: root.layout

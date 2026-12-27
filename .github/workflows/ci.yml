@@ -45,6 +45,9 @@ jobs:
           tests/ui/test_quick_presentation_regressions.py::test_native_review_scrollbar_has_no_white_edge
           tests/ui/test_quick_table_interaction.py::test_native_horizontal_scrollbar_has_a_continuous_track
           tests/ui/test_quick_lookup.py::test_native_contact_top_border_is_continuous
+          tests/ui/test_quick_settings_controls.py::test_number_inputs_keep_even_edges_and_native_stepping
+          tests/ui/test_quick_control_consistency.py::test_table_focus_marks_only_the_header_for_keyboard_input
+          tests/ui/test_quick_control_consistency.py::test_review_navigation_paints_legible_centred_arrows
           tests/ui/test_quick_process_lifecycle.py
       - name: Build Python source and wheel distributions
         run: python -m build

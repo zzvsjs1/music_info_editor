@@ -147,6 +147,41 @@ def test_file_keyboard_ranges_and_review_navigation_follow_the_visible_order(sor
     assert backend.includedFileIds == []
 
 
+def test_navigation_reuses_visual_identities_until_sort_or_snapshot_change(sorted_library, monkeypatch):
+    backend = sorted_library
+    backend.selectFile("track-two", False)
+    reads = []
+    original = QuickTableModel.index
+
+    def record_index(model, row, column, *args):
+        if model is backend.files:
+            reads.append(row)
+        return original(model, row, column, *args)
+
+    monkeypatch.setattr(QuickTableModel, "index", record_index)
+    backend.moveFile(1)
+    backend.setIncluded("track-two", True)
+    assert backend.fileProgress == "2 of 8"
+    assert backend.currentFileName == "X.flac"
+    assert backend.selectedFileIds == ["implicit-disc"]
+    # Notifying the two affected rows can request their indexes. Unrelated
+    # rows must not be walked again for every position and filename binding.
+    assert set(reads) <= {0, 1}
+
+    backend.files.sortByColumn(2, False)
+    assert backend.currentFileRow == 5
+    backend.moveFile(1)
+    assert backend.selectedFileIds == ["track-two"]
+
+    # A different album can reuse both the sort and the row count.
+    group, = backend.session_state.groups
+    files = tuple(replace(file, file_id="new-" + file.file_id) for file in group.group.files)
+    backend.set_state(replace(backend.session_state, groups=(replace(group, group=replace(group.group, files=files)),)))
+    backend.moveFile(1)
+    assert backend.selectedFileIds == ["new-disc-ten"]
+    assert backend.currentFileName == "A.flac"
+
+
 def test_restore_default_sort_and_metadata_fixed_order(sorted_library):
     backend = sorted_library
     backend.files.sortByColumn(2, True)

@@ -20,17 +20,9 @@ from metadata_polisher.application.scanning import ScanLibraryResult
 from metadata_polisher.domain.errors import Issue
 from metadata_polisher.domain.matching import ReleaseCandidate, ReleaseMedium, ReleaseSearchQuery
 from metadata_polisher.domain.media import LocalMediaFile, UnsupportedMediaFile
-from metadata_polisher.domain.metadata import (
-    FieldReadState,
-    MetadataField,
-    metadata_value,
-)
+from metadata_polisher.domain.metadata import MetadataField
 from metadata_polisher.domain.release_identity import ReleaseMediumIdentity as ReleaseMediumIdentity
-from metadata_polisher.domain.review import (
-    FieldProposal,
-    FieldReviewState,
-    FieldValue,
-)
+from metadata_polisher.domain.review import FieldProposal, FieldReviewState
 from metadata_polisher.infrastructure.settings import RenameSettings
 from metadata_polisher.matching.release_scoring import ReleaseRanking
 from metadata_polisher.matching.track_mapping import TrackMappingResult
@@ -196,19 +188,6 @@ class ReleaseSelectionState:
         return self.candidate.candidate.media[self.medium_index]
 
 
-def _has_semantic_value(value: FieldValue | None) -> bool:
-    if value is None:
-        return False
-
-    if isinstance(value, str):
-        return bool(value.strip())
-
-    if isinstance(value, tuple):
-        return bool(value)
-
-    return value.number is not None or value.total is not None
-
-
 def _validate_reviews_against_source(
     source: LocalMediaFile,
     reviews: tuple[FieldReviewState, ...],
@@ -221,20 +200,9 @@ def _validate_reviews_against_source(
                 f"review read state for {review.field.value} does not match the current source"
             )
 
-        source_value = metadata_value(source.read_result.metadata, review.field)
-
-        if source_read_state is FieldReadState.MISSING:
-            expected_existing: FieldValue | None = None
-        elif _has_semantic_value(source_value):
-            expected_existing = source_value
-        elif source_read_state is FieldReadState.PRESENT:
-            raise ValueError(
-                f"present source field {review.field.value} has no semantic value"
-            )
-        else:
-            expected_existing = None
-
-        if review.existing_value != expected_existing:
+        # Preview, edit and Undo must agree on evidence such as a physically
+        # present whitespace-only tag. The read result owns that distinction.
+        if review.existing_value != source.read_result.existing_value(review.field):
             raise ValueError(
                 f"review existing value for {review.field.value} does not match the current source"
             )
@@ -800,13 +768,16 @@ class SessionState:
         if self.root is None and has_library_state:
             raise ValueError("a scan root is required when library state is present")
 
-        if self.root is not None:
+        if self.root is not None and (supported_paths or unsupported_paths):
+            # Compare every supported and unsupported entry with the same
+            # resolved root. Do not retain filesystem results across snapshots.
+            resolved_root = self.root.resolve(strict=False)
             for path in (*supported_paths, *unsupported_paths):
                 if ".." in path.parts:
                     raise ValueError("every media path must be inside the scan root")
 
                 try:
-                    path.resolve(strict=False).relative_to(self.root.resolve(strict=False))
+                    path.resolve(strict=False).relative_to(resolved_root)
                 except ValueError:
                     raise ValueError("every media path must be inside the scan root") from None
 

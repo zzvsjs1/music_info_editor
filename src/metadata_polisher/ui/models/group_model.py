@@ -206,8 +206,14 @@ class GroupListModel(QAbstractTableModel):
         if not isinstance(state, SessionState):
             raise TypeError("state must be a SessionState")
 
+        # Moving to another album changes the proxy highlight and Files, but
+        # need not invalidate the identical album rows or reset their scroll.
+        rows = _group_rows(state)
+        if rows == self._rows:
+            return
+
         self.beginResetModel()
-        self._rows = _group_rows(state)
+        self._rows = rows
         self.endResetModel()
 
     def rowCount(self, parent: QModelIndex | QPersistentModelIndex = _ROOT_INDEX) -> int:

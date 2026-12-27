@@ -9,12 +9,13 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QPalett
 from PySide6.QtQuick import QQuickItem, QQuickWindow
 from PySide6.QtTest import QTest
 
+from metadata_polisher.domain.media import UnsupportedMediaFile
 from metadata_polisher.infrastructure.settings import AppSettings, UiSettings, load_settings, save_settings
-from metadata_polisher.session.state import OperationKind
+from metadata_polisher.session.state import OperationKind, SessionState
 from metadata_polisher.ui.quick.application import create_quick_engine
 from metadata_polisher.ui.quick.backend import QuickBackend
 from tests.ui.helpers import ControlledExecutor, changed_local_session
-from tests.ui.rendering import window_image_scale
+from tests.ui.rendering import wait_for_frame, window_image_scale
 
 
 @pytest.fixture
@@ -103,6 +104,41 @@ def test_primary_action_follows_the_desktop_palette(presentation_scene, qapp, qt
             assert apply.property("contentItem").property("color") == QColor(foreground)
     finally:
         qapp.setPalette(original)
+
+
+def test_first_scan_explains_browse_and_keyboard_paths_and_inherited_language(presentation_scene, qtbot):
+    window, backend = presentation_scene
+    language = _item(window, "languageCombo")
+    assert language.property("displayText") == backend.lookupUi.languageChoices[0]["label"]
+    hint = _item(window, "firstScanHint")
+    assert hint.isVisible() and "Browse" in hint.property("text")
+    _item(window, "folderPath").setProperty("text", "synthetic-library")
+    assert "Enter" in hint.property("text")
+    assert "Scan" in hint.property("text")
+    backend.set_state(changed_local_session())
+    qtbot.waitUntil(lambda: not hint.isVisible())
+    table = _item(window, "fileTable")
+    assert table.isVisible()
+    window.resize(1180, 720)
+    wait_for_frame(window)
+
+    assert 0 < table.property("preferredVisibleColumnsWidth") <= table.width()
+    assert not table.property("showFilenameWithTitle")
+    assert not backend.executor.pending
+
+
+def test_empty_files_hint_tracks_the_unsupported_collection(presentation_scene, tmp_path):
+    window, backend = presentation_scene
+    table = _item(window, "fileTable")
+    empty = SessionState(root=tmp_path)
+    unsupported = UnsupportedMediaFile(tmp_path / "extra.opus")
+    backend.set_state(replace(empty, unsupported_files=(unsupported,)))
+    wait_for_frame(window)
+    assert "Unsupported files" in table.property("emptyText")
+
+    backend.set_state(empty)
+    wait_for_frame(window)
+    assert table.property("emptyText") == "No files to display."
 
 
 def test_main_actions_remain_inside_a_narrow_window_with_larger_text(presentation_scene, qtbot):
@@ -307,7 +343,7 @@ def test_discard_confirmation_shows_copyable_whole_library_counts(presentation_s
     dialog = window.findChild(QQuickWindow, "discardDialog")
     assert dialog is not None and dialog.isVisible()
     assert dialog.flags() & Qt.WindowType.Dialog
-    assert dialog.transientParent() is window
+    assert dialog.property("transientParent") is window
     details = _item(dialog, "discardWorkDescription")
     scroll = _item(dialog, "discardWorkScroll")
     confirm = _item(dialog, "confirmDiscardButton")

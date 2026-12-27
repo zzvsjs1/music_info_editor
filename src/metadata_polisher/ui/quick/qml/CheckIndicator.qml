@@ -21,9 +21,9 @@ Rectangle {
     implicitHeight: implicitWidth
     x: devicePixelLength((control.width - width) / 2)
     y: devicePixelLength((control.height - height) / 2)
-    radius: devicePixelLength(2)
+    radius: devicePixelLength(4)
     color: control.checked ? theme.accent : theme.base
-    border.width: Math.ceil(deviceScale) / deviceScale
+    border.width: theme.highContrast ? devicePixelLength(2) : devicePixelLength(1)
     border.color: selected && theme.highContrast ? theme.accentText
         : control.checked || control.hovered ? theme.accent : theme.secondary
     opacity: control.enabled ? 1 : 0.55

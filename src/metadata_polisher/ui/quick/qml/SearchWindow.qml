@@ -14,6 +14,8 @@ ApplicationWindow {
     minimumWidth: 440
     minimumHeight: 230
     modality: Qt.WindowModal
+    color: theme.surface
+    AppTheme { id: theme; target: window }
     visible: lookup.searchVisible
     onClosing: lookup.cancelSearch()
     onVisibleChanged: {
@@ -154,6 +156,7 @@ ApplicationWindow {
             ActionButton {
                 objectName: "quickSearchAccept"
                 text: "OK"
+                highlighted: true
                 onClicked: window.acceptDraft()
             }
 

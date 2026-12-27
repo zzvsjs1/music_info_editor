@@ -13,7 +13,7 @@ from metadata_polisher.session.state import OperationKind, SessionState
 from metadata_polisher.ui.quick.application import create_quick_engine
 from metadata_polisher.ui.quick.backend import QuickBackend
 from tests.ui.helpers import ControlledExecutor, changed_local_session
-from tests.ui.test_quick_table_interaction import visual_items
+from tests.ui.test_quick_table_interaction import variant, visual_items
 
 
 @pytest.fixture
@@ -169,6 +169,12 @@ def test_narrow_review_keeps_field_final_and_status_in_view_without_retargeting(
         assert origin.x() >= 0
         assert origin.x() + cells[column].width() <= table.width()
 
+    # Avoid a clipped sliver of Existing at the right edge. Its column
+    # remains available via the horizontal scrollbar and arrow keys.
+    status_end = cells[1].mapToItem(table, QPointF(cells[1].width(), 0)).x()
+    assert table.width() - status_end <= table.property("cellPadding")
+    assert 2 not in variant(table.property("omittedColumns"))
+
     # Reordering is presentation only: activating the visible Final column
     # must still edit Title on the selected file, with no inclusion side effect.
     final = cells[4]
@@ -225,7 +231,7 @@ def test_compact_review_limits_a_wide_final_without_forgetting_its_width(audit_s
             assert cells[4].width() == 600
 
 
-def test_compact_files_show_track_identity_without_horizontal_scrolling(audit_scene):
+def test_compact_files_show_track_identity_and_status_without_horizontal_scrolling(audit_scene, qtbot):
     window, _backend = audit_scene
     table = item(window, "fileTable")
     controls = list(visual_items(table))
@@ -233,10 +239,22 @@ def test_compact_files_show_track_identity_without_horizontal_scrolling(audit_sc
     cells = {obj.property("column"): obj for obj in controls
              if obj.property("row") == 0 and obj.property("stableId") and obj.isVisible() and obj.width() > 0}
 
-    for column in (0, 3, 5):
+    # The compact title already includes the filename. Prioritise the status
+    # and review affordance before the separate, still scrollable File column.
+    for column in (0, 3, 5, 1):
         assert column in cells
         right = cells[column].mapToItem(table, QPointF(cells[column].width(), 0)).x()
         assert right <= table.width()
+
+    assert cells[5].property("withFilename")
+    assert cells[1].property("hasAction")
+    assert 2 not in variant(table.property("hiddenColumns"))
+    assert cells[1].mapToItem(table, QPointF(cells[1].width(), 0)).x() == pytest.approx(table.width(), abs=1)
+
+    window.setProperty("font", QFont("Segoe UI", 9))
+    window.resize(1400, 760)
+    qtbot.waitUntil(lambda: not table.property("showFilenameWithTitle"))
+    qtbot.waitUntil(lambda: variant(table.property("appliedColumnOrder"))[:5] == [0, 3, 5, 2, 1])
 
 
 def test_compact_window_does_not_open_a_submenu_without_user_input(audit_scene):

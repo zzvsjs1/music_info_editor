@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Shapes
 import QtQuick.Templates as T
 import QtQuick.Window
 
@@ -16,6 +15,7 @@ ApplicationWindow {
                                                && !backend.confirmationVisible && !fullValueDialog.visible
     readonly property bool multiple: backend.scopeFileIds.length > 1 || backend.selectedFields.length > 1
     readonly property bool singleFile: backend.scopeFileIds.length === 1
+    readonly property bool hasProposals: visible && backend.review.hasProposals
     readonly property bool individualInclusion: singleFile && backend.reviewScope === "selected" && height >= 560
     readonly property int inset: width < 760 ? 12 : 18
     readonly property bool scanFailed: backend.progressFailed && backend.progressKind === "scan"
@@ -46,6 +46,7 @@ ApplicationWindow {
     component FileStepButton: ActionButton {
         id: stepButton
         required property bool forward
+        flat: true
         implicitWidth: 42
         implicitHeight: scopeSelector.implicitHeight
         Accessible.name: forward ? "Next file" : "Previous file"
@@ -55,21 +56,11 @@ ApplicationWindow {
                  && (forward ? backend.currentFileRow + 1 < backend.files.rowCount() : backend.currentFileRow > 0)
         onClicked: backend.moveFile(forward ? 1 : -1)
 
-        contentItem: Shape {
-            id: arrow
+        contentItem: AppIcon {
+            glyph: AppIcon.Chevron
             rotation: stepButton.forward ? 0 : 180
-            preferredRendererType: Shape.CurveRenderer
-            ShapePath {
-                strokeColor: stepButton.enabled ? theme.ink : stepButton.palette.buttonText
-                strokeWidth: 2
-                fillColor: "transparent"
-                capStyle: ShapePath.RoundCap
-                joinStyle: ShapePath.RoundJoin
-                startX: arrow.width / 2 - 3
-                startY: arrow.height / 2 - 6
-                PathLine { relativeX: 6; relativeY: 6 }
-                PathLine { relativeX: -6; relativeY: 6 }
-            }
+            color: !stepButton.enabled ? stepButton.palette.buttonText
+                : stepButton.selected ? theme.selectedText : theme.ink
         }
     }
 
@@ -172,6 +163,12 @@ ApplicationWindow {
     Connections {
         target: backend
 
+        function onScopeFileIdsChanged() {
+            // The backend already compares stable IDs. Do not serialise the
+            // whole Qt list on every field, highlight or inclusion change.
+            reviewWindow.filenameContext = "";
+        }
+
         function onChanged() {
             // Filename validation checks reservations across the library.
             // Defer that work until a review is actually requested.
@@ -179,8 +176,8 @@ ApplicationWindow {
 
             // Reset disclosures when their subject changes, while retaining a
             // user's expansion choice during ordinary edits of the same file.
-            const filenames = JSON.stringify(backend.scopeFileIds) + backend.hasFilenameSuggestion
-                              + (backend.filenameNeedsAttention ? backend.renameValidation : "");
+            const filenames = JSON.stringify([backend.hasFilenameSuggestion, backend.filenameNeedsAttention,
+                                              backend.filenameNeedsAttention ? backend.renameValidation : ""]);
 
             if (filenames !== reviewWindow.filenameContext) {
                 reviewWindow.filenameContext = filenames;
@@ -245,7 +242,9 @@ ApplicationWindow {
             ActionButton {
                 objectName: "returnToLibraryButton"
                 visible: reviewWindow.width >= 760
-                text: "‹  Library"
+                text: "Library"
+                glyph: AppIcon.Back
+                flat: true
                 enabled: reviewWindow.interactionEnabled
                 ToolTip.visible: hovered
                 ToolTip.text: "Return to the library and keep review decisions (Escape)."
@@ -348,7 +347,7 @@ ApplicationWindow {
                     Layout.leftMargin: reviewWindow.inset
                     Layout.rightMargin: reviewWindow.inset
                     Layout.bottomMargin: metrics.spacing
-                    visible: backend.review.hasProposals || backend.reviewScope !== "selected"
+                    visible: reviewWindow.hasProposals || backend.reviewScope !== "selected"
                              || backend.scopeFileIds.length > 1 || reviewTable.compactColumns
                     Label {
                         Layout.fillWidth: true
@@ -360,7 +359,7 @@ ApplicationWindow {
                     ActionButton {
                         objectName: "acceptSafeAdditionsButton"
                         text: "Accept safe suggestions"
-                        visible: backend.review.hasProposals
+                        visible: reviewWindow.hasProposals
                         enabled: reviewWindow.interactionEnabled && backend.canAcceptSafe
                         ToolTip.visible: hovered
                         ToolTip.text: "Fill only missing values with confident, non-conflicting suggestions."
@@ -380,16 +379,20 @@ ApplicationWindow {
                     Layout.fillHeight: true
                     Layout.minimumHeight: 195
                     Layout.preferredHeight: 195
-                    model: backend.review
+                    // A hidden TableView keeps its delegates and still reads
+                    // each role on dataChanged. Detach it until review opens,
+                    // retaining the column definitions for layout persistence.
+                    model: reviewWindow.visible ? backend.review : null
+                    columnTitles: backend.review.columnTitles
                     enabled: reviewWindow.interactionEnabled
                     currentRow: backend.currentFieldRow
                     columnWidths: scaledWidths(metrics.reviewColumns)
                     columnOrder: compactColumns ? [0, 4, 1, 2, 3, 5] : [0, 2, 3, 4, 1, 5]
-                    inactiveColumns: backend.review.hasProposals ? [] : [3]
+                    inactiveColumns: reviewWindow.hasProposals ? [] : [3]
                     leadingColumns: compactColumns ? [0, 4, 1] : []
                     leadingValueColumn: 4
                     stretchColumns: columnWidths[4] > scaledWidths(metrics.reviewColumns)[4] ? [2, 3]
-                        : compactColumns || backend.review.hasProposals ? [2, 3, 4] : [0, 2, 4, 1]
+                        : compactColumns || reviewWindow.hasProposals ? [2, 3, 4] : [0, 2, 4, 1]
                     hiddenColumns: metrics.hiddenReviewColumns
                     protectedColumn: 0
                     emptyText: "Select one or more files to inspect their metadata."
@@ -476,7 +479,7 @@ ApplicationWindow {
                         ActionButton {
                             objectName: "useProposedButton"
                             text: "Use proposed"
-                            visible: backend.review.hasProposals
+                            visible: reviewWindow.hasProposals
                             highlighted: true
                             enabled: reviewWindow.interactionEnabled && backend.canUseCandidate
                             ToolTip.visible: hovered
@@ -485,6 +488,7 @@ ApplicationWindow {
                         }
                         ActionButton {
                             objectName: "manualValueButton"
+                            glyph: reviewWindow.width >= 850 ? AppIcon.Edit : -1
                             text: backend.selectedFieldLabel ? "Edit " + backend.selectedFieldLabel + "…" : "Edit…"
                             enabled: reviewWindow.interactionEnabled && backend.canEdit
                             ToolTip.visible: hovered
@@ -501,6 +505,7 @@ ApplicationWindow {
                         }
                         ActionButton {
                             objectName: "undoReviewButton"
+                            glyph: reviewWindow.width >= 850 ? AppIcon.Undo : -1
                             text: "Undo"
                             ToolTip.visible: hovered
                             ToolTip.text: "Undo review (Ctrl+Z)"
@@ -539,12 +544,14 @@ ApplicationWindow {
                     Layout.preferredHeight: metrics.diagnosticHeight
                     Layout.minimumHeight: metrics.diagnosticHeight
                     Layout.maximumHeight: metrics.diagnosticHeight
-                    visible: detailsButton.checked && backend.fieldDetails.length > 0
+                    visible: detailsButton.checked && fieldDetails.text.length > 0
                     clip: true
                     contentWidth: availableWidth
                     TextArea {
+                        id: fieldDetails
                         objectName: "fieldDetails"
-                        text: backend.fieldDetails
+                        text: reviewWindow.visible && detailsButton.checked ? backend.fieldDetails : ""
+                        textFormat: TextEdit.PlainText
                         readOnly: true
                         selectByMouse: true
                         wrapMode: TextEdit.WrapAnywhere
@@ -585,17 +592,17 @@ ApplicationWindow {
                                 checked: backend.reviewVisible && (backend.hasFilenameSuggestion || backend.filenameNeedsAttention)
                                 Accessible.name: (checked ? "Collapse" : "Expand") + " filename review"
                                 background: Rectangle {
-                                    color: filenameToggle.hovered ? theme.surface : "transparent"
+                                    color: theme.highContrast && filenameToggle.selected ? theme.selection
+                                        : filenameToggle.hovered ? theme.surface : "transparent"
                                     radius: 5
-                                    border.color: filenameToggle.visualFocus ? theme.accent : "transparent"
+                                    border.color: filenameToggle.visualFocus ? theme.focusColour(filenameToggle.selected) : "transparent"
                                     border.width: 2
-                                    Label {
+                                    AppIcon {
                                         anchors.left: parent.left
                                         anchors.leftMargin: 8
                                         anchors.verticalCenter: parent.verticalCenter
-                                        text: "›"
-                                        color: theme.secondary
-                                        font.pixelSize: filenameToggle.font.pixelSize + 4
+                                        glyph: AppIcon.SmallChevron
+                                        color: theme.highContrast && filenameToggle.selected ? theme.selectedText : theme.secondary
                                         rotation: filenameToggle.checked ? 90 : 0
                                     }
                                 }
@@ -816,6 +823,8 @@ ApplicationWindow {
                 }
                 ActionButton {
                     objectName: "reviewApplyButton"
+                    glyph: AppIcon.Forward
+                    trailingIcon: true
                     text: "Review && Apply…"
                     Layout.minimumWidth: 156
                     Accessible.name: "Review & Apply"
@@ -890,7 +899,7 @@ ApplicationWindow {
         title: "Full value and details"
         standardButtons: Dialog.Close
         onOpened: fullValueText.forceActiveFocus()
-        onClosed: reviewTable.forceActiveFocus()
+        onClosed: reviewTable.takeFocus(Qt.TabFocusReason)
         contentItem: AppScrollView {
             clip: true
             contentWidth: availableWidth

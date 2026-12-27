@@ -132,6 +132,11 @@ class QuickLookup(QObject):
         self._service = service
         self._runtime: ProviderRuntime | None = None
         self._closed = False
+        self._availability_groups: tuple[GroupState, ...] = ()
+        self._availability_provider: str | None = None
+        self._availability_selection: tuple[str, ...] = ()
+        self._selected_searchable = False
+        self._incomplete_searchable: bool | None = None
         self._credential_reset_pending = False
         self._contact = os.environ.get("METADATA_POLISHER_MUSICBRAINZ_CONTACT", "").strip()
         self._contact_visible = False
@@ -424,6 +429,38 @@ class QuickLookup(QObject):
     def _searchable(self, group: GroupState) -> bool:
         return is_group_searchable(group, self._host.app_settings.providers.selected_provider_id)
 
+    def _can_find(self, *, incomplete: bool = False) -> bool:
+        if not self._idle():
+            return False
+
+        # File and field navigation also emit changed. Constructing the
+        # provider's search terms involves every track, so reuse availability
+        # only for the current immutable groups and provider. Actual commands
+        # still validate their targets independently.
+        groups = self._host.session_state.groups
+        provider = self._host.app_settings.providers.selected_provider_id
+        if groups is not self._availability_groups or provider != self._availability_provider:
+            self._availability_groups = groups
+            self._availability_provider = provider
+            self._availability_selection = ()
+            self._selected_searchable = False
+            self._incomplete_searchable = None
+
+        if incomplete:
+            if self._incomplete_searchable is None:
+                self._incomplete_searchable = any(is_incomplete_searchable_group(group, provider) for group in groups)
+            return self._incomplete_searchable
+
+        selection = self._host.selected_group_ids
+        if selection != self._availability_selection:
+            selected = frozenset(selection)
+            self._selected_searchable = any(
+                group.group.group_id in selected and self._searchable(group) for group in groups
+            )
+            self._availability_selection = selection
+
+        return self._selected_searchable
+
     def _incomplete_groups(self) -> tuple[str, ...]:
         return incomplete_searchable_group_ids(
             self._host.session_state, self._host.app_settings.providers.selected_provider_id,
@@ -437,25 +474,8 @@ class QuickLookup(QObject):
     # hosts may omit preferences, so their read-only dialogues can still open.
     layoutUi = Property(QObject, lambda self: getattr(self._host, "layoutUi", None), constant=True)
 
-    canFind = Property(
-        bool,
-        lambda self: (
-            self._idle()
-            and any(
-                group.group.group_id in self._host.selected_group_ids and self._searchable(group)
-                for group in self._host.session_state.groups
-            )
-        ),
-        notify=changed,
-    )
-    canFindAll = Property(
-        bool,
-        lambda self: self._idle() and any(
-            is_incomplete_searchable_group(group, self._host.app_settings.providers.selected_provider_id)
-            for group in self._host.session_state.groups
-        ),
-        notify=changed,
-    )
+    canFind = Property(bool, _can_find, notify=changed)
+    canFindAll = Property(bool, lambda self: self._can_find(incomplete=True), notify=changed)
     canChoose = Property(bool, _can_choose, notify=changed)
     canMap = Property(bool, _can_map, notify=changed)
     providerName = Property(

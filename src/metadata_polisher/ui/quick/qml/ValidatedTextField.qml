@@ -13,7 +13,7 @@ ColumnLayout {
     property string accessibleLabel: labelText
     // A specialised input can keep its existing completion/key handlers while
     // sharing this field's invalid border and bounded, copyable diagnostic.
-    property Item editor: null
+    property AppTextField editor: null
     property alias text: input.text
     readonly property Item inputControl: editor || input
     property alias inputObjectName: input.objectName
@@ -21,8 +21,7 @@ ColumnLayout {
     property alias selectByMouse: input.selectByMouse
     readonly property string effectiveObjectName: inputControl.objectName
     readonly property bool invalid: errorText.length > 0
-    readonly property color errorColour: inputControl.palette.window.hslLightness < 0.5
-        ? "#ff8078" : "#c32f25"
+    readonly property color errorColour: inputControl.errorColour
 
     signal accepted()
     signal edited()
@@ -46,25 +45,7 @@ ColumnLayout {
         // Reparent only the optional editor; the ordinary input keeps its
         // aliases and behaviour for forms already using this component.
         Binding { target: root.editor; property: "parent"; value: inputFrame; when: root.editor !== null }
-        Binding {
-            target: root.inputControl.background
-            property: "visible"
-            value: false
-        }
-
-        // Windows' native frame can lose edge pixels at fractional display
-        // scales, even when its size matches the input. Paint one outline for
-        // every state; retain the actual editor's input and keyboard handling.
-        Rectangle {
-            objectName: root.effectiveObjectName + "Border"
-            anchors.fill: parent
-            radius: 3
-            color: root.inputControl.palette.base
-            border.width: 1
-            border.color: root.invalid ? root.errorColour
-                : root.inputControl.activeFocus ? root.inputControl.palette.highlight
-                : root.inputControl.palette.mid
-        }
+        Binding { target: root.inputControl; property: "invalid"; value: root.invalid }
 
         AppTextField {
             id: input

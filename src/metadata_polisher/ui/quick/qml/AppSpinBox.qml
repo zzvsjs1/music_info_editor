@@ -25,6 +25,18 @@ SpinBox {
         implicitContentHeight + topPadding + bottomPadding,
         up.implicitIndicatorHeight, down.implicitIndicatorHeight)
 
+    // Only the embedded TextField needs a replacement frame. Styles using
+    // a plain TextInput keep the SpinBox's own background and focus painting.
+    Loader {
+        z: -1
+        anchors.fill: parent
+        active: control.framedEditor
+        sourceComponent: EditorFrame {
+            editor: control.contentItem
+            focused: control.activeFocus
+        }
+    }
+
     Binding {
         target: control.contentItem
         property: "topPadding"

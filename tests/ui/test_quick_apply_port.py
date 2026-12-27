@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QPointF, Qt
+from PySide6.QtGui import QFontMetricsF
 from PySide6.QtQuick import QQuickItem, QQuickWindow
 from PySide6.QtTest import QTest
 
@@ -111,6 +112,7 @@ def test_summary_opens_with_file_comparisons_and_keeps_identity_in_table_view(ap
     QTest.keyClick(window, Qt.Key.Key_Return)
     QTest.qWait(50)
     assert table.isVisible() and not comparisons.isVisible()
+    assert table.property("visualFocus")
     assert table.property("currentId") == second["id"]
     _switch_summary_view(window)
     assert comparisons.isVisible() and comparisons.property("currentIndex") == 1
@@ -186,6 +188,19 @@ def test_short_rename_summary_leaves_room_for_the_file_table(apply_scene):
     assert 0 < summary.height() < 96
     assert table.mapToScene(QPointF()).y() >= summary.mapToScene(QPointF(0, summary.height())).y()
     assert table.height() > summary.height()
+
+    # A short checkbox heading used to display as "Rena..." before the user
+    # had ever resized a column. Leave space for the active sort indicator.
+    items = list(_visual_items(table))
+    window._table_items = items
+    heading = next(
+        item for item in items if item.inherits("QQuickAbstractButton") and item.property("text") == "Rename"
+    )
+    centre = heading.mapToScene(QPointF(heading.width() / 2, heading.height() / 2))
+    QTest.mouseClick(window, Qt.MouseButton.LeftButton, pos=centre.toPoint())
+    assert table.property("sortKey") == "included"
+    text_width = QFontMetricsF(heading.property("font")).horizontalAdvance("Rename")
+    assert heading.property("contentItem").width() >= text_width
 
 
 def test_long_rename_summary_stays_bounded_above_actions(apply_scene):

@@ -3,11 +3,13 @@
 from dataclasses import replace
 
 import pytest
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import Q_ARG, QMetaObject, QPersistentModelIndex, QPointF, Qt
 from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtQuick import QQuickItem, QQuickWindow
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QSignalSpy, QTest
 
+from tests.ui.rendering import wait_for_frame
+from tests.ui.test_quick_table_interaction import viewport, visual_items
 from tests.ui.test_quick_window import backend, click_item, open_review, scene  # noqa: F401
 
 
@@ -56,6 +58,67 @@ def test_closed_review_defers_filename_checks_until_open(scene, monkeypatch):  #
     assert item(review, "filenameDetails").isVisible() == interface.hasFilenameSuggestion
 
 
+def test_filename_disclosure_follows_file_identity_not_field_or_inclusion(scene):  # noqa: F811
+    window, interface = scene
+    interface.selectFile("first", False)
+    review = open_review(window, interface)
+    details = item(review, "filenameDetails")
+    assert details.isVisible()
+    click_item(review, "filenameSectionButton")
+    assert not details.isVisible()
+
+    scope_changes = QSignalSpy(interface.scopeFileIdsChanged)
+    interface.selectField("artists")
+    interface.setIncluded("first", True)
+    assert not details.isVisible()
+    assert scope_changes.count() == 0
+
+    # Both files have a suggestion and the same selection count. Switching
+    # subjects must still restore the default expanded state.
+    interface.moveFile(1)
+    assert scope_changes.count() == 1
+    assert interface.scopeFileIds == ["second"]
+    assert details.isVisible()
+
+
+def test_hidden_diagnostics_and_collapsed_values_do_no_formatting(scene, qtbot, monkeypatch):  # noqa: F811
+    from metadata_polisher.ui.models.diff_model import MetadataDiffModel
+    from metadata_polisher.ui.quick.diagnostics import QuickDiagnostics
+
+    window, interface = scene
+    formatted = []
+    summary = QuickDiagnostics.summary
+    details = MetadataDiffModel.field_details
+
+    def diagnostic_text(owner):
+        formatted.append("diagnostic")
+        return summary(owner)
+
+    def field_text(model, fields):
+        formatted.append("field")
+        return details(model, fields)
+
+    monkeypatch.setattr(QuickDiagnostics, "summary", diagnostic_text)
+    monkeypatch.setattr(MetadataDiffModel, "field_details", field_text)
+    interface.selectFile("first", False)
+    interface.selectField("title")
+    review = open_review(window, interface)
+    interface.moveFile(1)
+    assert not formatted
+
+    click_item(review, "fieldDetailsButton")
+    assert "Second title" in item(review, "fieldDetails").property("text")
+    assert "field" in formatted and "diagnostic" not in formatted
+    interface.closeReview()
+    diagnostics = window.findChild(QQuickWindow, "diagnosticsWindow")
+    diagnostics.show()
+    qtbot.waitUntil(lambda: "diagnostic" in formatted)
+    diagnostics.close()
+    formatted.clear()
+    interface.moveFile(-1)
+    assert not formatted
+
+
 def test_collapsed_sections_give_metadata_the_main_work_area(matching_filename_scene, qtbot):
     window, interface = matching_filename_scene
     interface.selectFile("first", False)
@@ -70,6 +133,73 @@ def test_collapsed_sections_give_metadata_the_main_work_area(matching_filename_s
     assert not item(review, "acceptSafeAdditionsButton").isVisible()
     assert not item(review, "useProposedButton").isVisible()
     assert not interface.executor.pending
+
+
+def test_select_all_defers_batch_projection_until_review_is_read(scene, qtbot, monkeypatch):  # noqa: F811
+    from metadata_polisher.ui.models import diff_model
+
+    main, interface = scene
+    calls = []
+    aggregate = diff_model.aggregate_review_fields
+
+    def count(state, file_ids, fields):
+        calls.append(file_ids)
+        return aggregate(state, file_ids, fields)
+
+    monkeypatch.setattr(diff_model, "aggregate_review_fields", count)
+    interface.selectFile("first", False)
+    interface.selectAllFiles()
+    wait_for_frame(main)
+
+    assert interface.scopeFileIds == ["first", "second"]
+    assert calls == []
+    review = open_review(main, interface)
+    qtbot.waitUntil(lambda: calls == [("first", "second")])
+    assert interface.review.index(0, 4).data() == "Mixed values"
+    wait_for_frame(review)
+    interface.closeReview()
+    qtbot.waitUntil(lambda: not review.isVisible())
+    interface.selectFile("first", False)
+    title = QPersistentModelIndex(interface.review.index(0, 4))
+    assert title.data() == "First title"
+    interface.selectAllFiles()
+    wait_for_frame(main)
+
+    assert len(calls) == 1
+    assert title.isValid() and title.data() == "Mixed values"
+    assert len(calls) == 2
+
+
+def test_reopening_review_keeps_column_order_and_resized_final_value(scene, qtbot):  # noqa: F811
+    main, interface = scene
+    interface.selectFile("first", False)
+    review = open_review(main, interface)
+    review.resize(1080, 740)
+    table = item(review, "reviewTable")
+    view = viewport(table)
+    wait_for_frame(review)
+
+    def title_cells():
+        controls = list(visual_items(table))
+        review._table_items = controls
+        cells = [it for it in controls if it.isVisible() and it.width() > 0 and it.property("stableId") == "title"]
+        return sorted(cells, key=lambda it: it.mapToItem(table, QPointF()).x())
+
+    def column_order():
+        return [it.property("column") for it in title_cells()]
+
+    qtbot.waitUntil(lambda: column_order() == [0, 2, 4, 1])
+    assert QMetaObject.invokeMethod(view, "setColumnWidth", Q_ARG(int, 3), Q_ARG(float, 333.0))
+    assert QMetaObject.invokeMethod(view, "forceLayout", Qt.ConnectionType.DirectConnection)
+    qtbot.waitUntil(lambda: title_cells()[2].width() == 333)
+    interface.closeReview()
+    qtbot.waitUntil(lambda: not review.isVisible())
+    interface.selectFile("second", False)
+    open_review(main, interface)
+    wait_for_frame(review)
+    qtbot.waitUntil(lambda: column_order() == [0, 2, 4, 1], timeout=1500)
+    assert title_cells()[2].width() == 333
+    assert title_cells()[2].property("display") == "Second title"
 
 
 def test_table_receives_extra_height_and_footer_remains_fixed(scene, qtbot):  # noqa: F811
@@ -305,6 +435,23 @@ def test_failed_filename_preview_keeps_its_validation_visible(scene, qtbot):  # 
     assert "needs attention" in interface.filenameSummary
     assert item(review, "filenameDetails").isVisible()
     assert "Warning:" in interface.renameValidation
+
+
+def test_successful_scan_clears_single_file_controls_in_open_review(scene, qtbot, tmp_path):  # noqa: F811
+    window, interface = scene
+    interface.selectFile("first", False)
+    review = open_review(window, interface)
+    assert review.property("singleFile")
+    scope_changes = QSignalSpy(interface.scopeFileIdsChanged)
+
+    assert interface.scan(str(tmp_path), False)
+    interface.executor.run_next()
+    qtbot.waitUntil(lambda: not interface.busy)
+
+    assert interface.scopeFileIds == []
+    assert not review.property("singleFile")
+    assert not item(review, "applyRenameButton").isVisible()
+    assert scope_changes.count() == 1
 
 
 def test_failed_scan_exposes_diagnostics_and_preserves_review(scene, qtbot, tmp_path):  # noqa: F811

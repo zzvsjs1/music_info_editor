@@ -10,6 +10,7 @@ from metadata_polisher.application.changes import (
     FileChangeSet,
     RenameDecision,
     build_change_set,
+    preview_existing_filename,
     with_destination_collision,
 )
 from metadata_polisher.application.review import build_field_review_state
@@ -109,8 +110,14 @@ def scoped_change_sets(
     state: SessionState, file_ids: frozenset[str] | None = None,
 ) -> tuple[FileChangeSet, ...]:
     """Validate published changes against physical names and reservations in this batch."""
+    return _checked_group_changes(state, state.groups, file_ids)
+
+
+def _checked_group_changes(
+    state: SessionState, groups: tuple[GroupState, ...], file_ids: frozenset[str] | None = None,
+) -> tuple[FileChangeSet, ...]:
     batch = tuple(
-        file.change_set for group in state.groups for file in group.reviewed_files
+        file.change_set for group in groups for file in group.reviewed_files
         if file.change_set is not None and (file_ids is None or file.file_id in file_ids)
     )
     return _checked_destinations(state, batch, batch)
@@ -125,6 +132,7 @@ def scoped_filename_previews(
 
     displayed = []
     reservations = []
+    policy = FilenameRenderPolicy(settings.minimum_track_digits, settings.minimum_disc_digits)
 
     for group in state.groups:
         if group.requires_rescan:
@@ -137,8 +145,9 @@ def scoped_filename_previews(
             if source.file_id in file_ids:
                 if change is None:
                     if reviewed is None or not reviewed.reviews:
-                        reviewed = local_reviews(source)
-                    change = _review_change_set(source, reviewed, settings, RenameDecision.KEEP_FILENAME)
+                        change = preview_existing_filename(source, settings.template, policy)
+                    else:
+                        change = _review_change_set(source, reviewed, settings, RenameDecision.KEEP_FILENAME)
 
                 displayed.append(change)
                 reservations.append(change)
@@ -191,20 +200,29 @@ def _checked_destinations(
 
 def revalidate_review_destinations(state: SessionState) -> SessionState:
     """Refresh cross-group reservations while preserving unrelated snapshots and decisions."""
-    checked = {change.file_id: change for change in scoped_change_sets(state)}
-    groups = []
-    for group in state.groups:
+    groups = checked_review_groups(state, state.groups)
+    return state if groups is state.groups else replace(state, groups=groups)
+
+
+def checked_review_groups(state: SessionState, groups: tuple[GroupState, ...]) -> tuple[GroupState, ...]:
+    """Check proposed reviews against the unchanged library before publishing a session."""
+    # The scan owns physical names. Only the decisions in the proposed groups
+    # can reserve new destinations, even when Undo affects multiple groups.
+    checked = {change.file_id: change for change in _checked_group_changes(state, groups)}
+    result = []
+    for group in groups:
         if not any(item.change_set is not checked.get(item.file_id) for item in group.reviewed_files):
-            groups.append(group)
+            result.append(group)
             continue
 
         reviews = tuple(replace(item, change_set=checked[item.file_id]) if item.change_set is not None else item
                         for item in group.reviewed_files)
-        groups.append(replace(group, reviewed_files=reviews, selected_metadata=None))
+        result.append(replace(group, reviewed_files=reviews, selected_metadata=None))
 
-    if all(group is original for group, original in zip(groups, state.groups, strict=True)):
-        return state
-    return replace(state, groups=tuple(groups))
+    if all(group is original for group, original in zip(result, groups, strict=True)):
+        return groups
+
+    return tuple(result)
 
 
 def rebuild_reviewed_files(
@@ -240,23 +258,3 @@ def rebuild_reviewed_files(
               for item in other.reviewed_files if item.change_set is not None)
     checked = _checked_destinations(state, changes, (*changes, *others))
     return tuple(replace(item, change_set=change) for item, change in zip(preliminary, checked, strict=True))
-
-
-def rebuild_changed_review_groups(
-    state: SessionState,
-    changed_group_ids: set[str],
-    rename_settings: RenameSettings,
-    *,
-    rename_decisions: Mapping[str, RenameDecision],
-) -> SessionState:
-    """Revalidate already-staged decisions against every group's destinations."""
-    groups = []
-    for group in state.groups:
-        if group.group.group_id in changed_group_ids:
-            rebuilt = rebuild_reviewed_files(
-                state, group, group.reviewed_files, rename_settings, rename_decisions=rename_decisions,
-            )
-            group = replace(group, reviewed_files=rebuilt)
-        groups.append(group)
-
-    return revalidate_review_destinations(replace(state, groups=tuple(groups)))

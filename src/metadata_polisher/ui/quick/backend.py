@@ -113,6 +113,7 @@ class QuickBackend(QObject):
     """Own session choices; project them through properties and explicit commands."""
 
     changed = Signal()
+    scopeFileIdsChanged = Signal()
     statusChanged = Signal()
     progressChanged = Signal()
     cancellation_requested = Signal(str)
@@ -149,6 +150,7 @@ class QuickBackend(QObject):
         self._closed = False
         self._cancelling = False
         self._review_visible = False
+        self._undo_available: bool | None = None
         self._confirmation: tuple[SessionState, Callable[[], None]] | None = None
         self._confirmation_title = ""
         self._confirmation_text = ""
@@ -185,6 +187,10 @@ class QuickBackend(QObject):
         self.bridge.failed.connect(self._on_failed)
         self._diagnostics = QuickDiagnostics(self)
         self._layout = QuickLayout(self)
+        # Keep the last published scope until _refresh_review can notify QML
+        # when a successful scan clears the open review's previous targets.
+        self._scope_file_ids: tuple[str, ...] = ()
+        self._scope_members: frozenset[str] = frozenset()
         self._reset_library_selection()
         self._refresh()
 
@@ -201,8 +207,6 @@ class QuickBackend(QObject):
         self._field_anchor = self._field.value
         self._fields: tuple[MetadataField, ...] = ()
         self._scope = "selected"
-        self._scope_file_ids: tuple[str, ...] = ()
-        self._scope_members: frozenset[str] = frozenset()
         self._filename_changes: tuple[FileChangeSet, ...] | None = None
         self._batch: BatchPreview | None = None
         self._proposal = 0
@@ -263,6 +267,17 @@ class QuickBackend(QObject):
 
     def _is_busy(self) -> bool:
         return self.session_state.active_operation is not None
+
+    def _can_undo(self) -> bool:
+        if self._closed or self._is_busy() or not self.session_state.review_undo:
+            return False
+
+        # The menu, button and shortcut consult the same immutable history.
+        # File navigation and inclusion do not change its restoration targets.
+        if self._undo_available is None:
+            self._undo_available = bool(review_undo_targets(self.session_state))
+
+        return self._undo_available
 
     def _pending(self) -> bool:
         return pending_work_summary(self.session_state, self._included).has_pending_work
@@ -366,22 +381,18 @@ class QuickBackend(QObject):
         if self._group() is None or not self._selected:
             return -1
 
-        ids = self._file_proxy.visible_ids()
         focus = self._file_focus or self._selected[-1]
-
-        return ids.index(focus) if focus in ids else -1
+        return self._file_proxy.row_for_id(focus)
 
     def _current_group_row(self) -> int:
-        ids = self._album_proxy.visible_ids()
         focus = "@unsupported" if isinstance(self.session_state.selection, UnsupportedSelection) else self._group_id()
-
-        return ids.index(focus) if focus in ids else -1
+        return self._album_proxy.row_for_id(focus)
 
     def _sorting_changed(self) -> None:
         # A header only rearranges presentation identities. Keep both anchors
         # and the semantic session untouched, and publish their new row numbers.
-        self._selected = tuple(key for key in self._file_proxy.visible_ids() if key in self._selected)
-        self._group_selection = tuple(key for key in self._album_proxy.visible_ids() if key in self._group_selection)
+        self._selected = self._file_proxy.in_visual_order(self._selected)
+        self._group_selection = self._album_proxy.in_visual_order(self._group_selection)
         self.changed.emit()
 
     def _summary(self) -> str:
@@ -719,9 +730,7 @@ class QuickBackend(QObject):
     progress = Property(float, lambda self: self._progress, notify=progressChanged)
     busy = Property(bool, _is_busy, notify=changed)
     canEdit = Property(bool, _can_edit, notify=changed)
-    canUndo = Property(
-        bool, lambda self: not self._closed and bool(review_undo_targets(self.session_state)), notify=changed
-    )
+    canUndo = Property(bool, _can_undo, notify=changed)
     hasPendingWork = Property(bool, _pending, notify=changed)
     # A scan or exit discards the whole session, including decisions in albums
     # outside the current selection. Reuse the same pure summary as the guard
@@ -749,7 +758,7 @@ class QuickBackend(QObject):
     # Review scope is independent of table highlighting and batch inclusion.
     reviewVisible = Property(bool, lambda self: self._review_visible, notify=changed)
     reviewScope = Property(str, lambda self: self._scope, notify=changed)
-    scopeFileIds = Property(list, lambda self: list(self._scope_ids()), notify=changed)
+    scopeFileIds = Property(list, lambda self: list(self._scope_ids()), notify=scopeFileIdsChanged)
     renameRequested = Property(
         bool, lambda self: len(self._scope_ids()) == 1 and any(
             change.rename_requested for change in self._scope_filename_changes()
@@ -882,6 +891,7 @@ class QuickBackend(QObject):
 
     def _refresh(self) -> None:
         self._batch = None
+        self._undo_available = None
         group = self._group()
         visible = {source.file_id for source in group.group.files} if group is not None else set()
         self._selected = tuple(file_id for file_id in self._selected if file_id in visible)
@@ -895,18 +905,29 @@ class QuickBackend(QObject):
         if isinstance(self.session_state.selection, UnsupportedSelection):
             self._files.set_unsupported_files(self.session_state.unsupported_files)
         self._albums.set_session_state(self.session_state)
-        self._selected = tuple(key for key in self._file_proxy.visible_ids() if key in self._selected)
-        self._group_selection = tuple(key for key in self._album_proxy.visible_ids() if key in self._group_selection)
+        self._selected = self._file_proxy.in_visual_order(self._selected)
+        self._group_selection = self._album_proxy.in_visual_order(self._group_selection)
         self._album_proxy.set_highlighted(frozenset(self._group_selection) if group else frozenset({"@unsupported"}))
-        self._refresh_review()
+        self._refresh_review(snapshot_changed=True)
 
-    def _refresh_review(self) -> None:
+    def _refresh_review(self, *, snapshot_changed: bool = False) -> None:
+        ids = self._ordered_scope_ids()
+        scope_changed = ids != self._scope_file_ids
+        if snapshot_changed or scope_changed:
+            self._scope_file_ids = ids
+            self._scope_members = frozenset(ids)
+            self._filename_changes = None
+            self._project_review(ids)
+
+        if scope_changed:
+            self.scopeFileIdsChanged.emit()
+
+        self._file_proxy.set_highlighted(frozenset(self._selected))
+        self._publish_field_selection()
+
+    def _project_review(self, ids: tuple[str, ...]) -> None:
         # Single-file projection retains complete provider evidence; a wider
         # scope uses the shared aggregate model for mixed and unavailable values.
-        self._filename_changes = None
-        ids = self._ordered_scope_ids()
-        self._scope_file_ids = ids
-        self._scope_members = frozenset(ids)
         if len(ids) == 1:
             file_id = ids[0]
             group, source = next(
@@ -916,12 +937,9 @@ class QuickBackend(QObject):
             reviewed = next((file for file in group.reviewed_files if file.file_id == file_id), None)
             self._review.set_file(source, reviewed, self.session_state.written_files)
         elif ids:
-            self._review.set_selection(self.session_state, ids)
+            self._review.set_selection(self.session_state, ids, defer=not self._review_visible)
         else:
             self._review.set_file(None, None)
-
-        self._file_proxy.set_highlighted(frozenset(self._selected))
-        self._publish_field_selection()
 
     def _can_navigate(self) -> bool:
         return not self._is_busy() and self._edit is None and self._confirmation is None
@@ -1205,6 +1223,9 @@ class QuickBackend(QObject):
             known = {source.file_id for group in self.session_state.groups for source in group.group.files}
             self._included = ids & known
             self._batch = None
+            # Included destinations can cause a collision even when the
+            # selected metadata review still describes the very same files.
+            self._filename_changes = None
             self._files.set_included_file_ids(self._included)
             self._refresh_review()
 

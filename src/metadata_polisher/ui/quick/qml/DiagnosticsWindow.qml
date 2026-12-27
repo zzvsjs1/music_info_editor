@@ -36,7 +36,9 @@ ApplicationWindow {
             clip: true
 
             TextArea {
-                text: root.backend.diagnosticSummary
+                // Formatting and redacting a complete album can be expensive.
+                // Bind only while open, including updates to the current group.
+                text: root.visible ? root.backend.diagnosticSummary : ""
                 textFormat: TextEdit.PlainText
                 readOnly: true
                 selectByMouse: true
@@ -60,7 +62,7 @@ ApplicationWindow {
 
             ActionButton {
                 text: "Why this match?"
-                enabled: root.backend.releaseEvidence.length > 0
+                enabled: root.visible && root.backend.releaseEvidence.length > 0
                 onClicked: {
                     explanation.title = text
                     explanation.rows = root.backend.releaseEvidence
@@ -72,7 +74,7 @@ ApplicationWindow {
 
             ActionButton {
                 text: "Why this track mapping?"
-                enabled: root.backend.trackEvidence.length > 0
+                enabled: root.visible && root.backend.trackEvidence.length > 0
                 onClicked: {
                     explanation.title = text
                     explanation.rows = root.backend.trackEvidence

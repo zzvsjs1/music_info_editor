@@ -46,11 +46,15 @@ def item(window, name):
 
 def test_app_bars_load_the_scalable_logo(parity_scene):
     window, _backend = parity_scene
-    logos = window.findChildren(QQuickItem, "appLogo")
-    # Keep the window wrappers alive while checking the items they own.
     review = window.findChild(QQuickWindow, "metadataReviewWindow")
     summary = window.findChild(QQuickWindow, "applySummaryWindow")
-    assert {logo.window() for logo in logos} == {window, review, summary}
+    logos = window.findChildren(QQuickItem, "appLogo")
+    assert len(logos) == 3
+    # Checking visual ancestry avoids the item.window() back-reference,
+    # which can leave stale PySide wrappers when the QML scene is destroyed.
+    for owner in (window, review, summary):
+        assert sum(owner.contentItem().isAncestorOf(logo) for logo in logos) == 1
+
     for logo in logos:
         assert logo.implicitWidth() == logo.implicitHeight() > 0
 
@@ -68,7 +72,7 @@ def test_main_has_album_navigation_and_full_height_files_with_review_initially_c
     assert albums.mapToScene(QPointF()).x() < files.mapToScene(QPointF()).x()
     assert 210 <= albums.width() <= 245
     assert files.height() >= 8 * 30
-    assert item(review, "reviewTable").window() is review
+    assert review.contentItem().isAncestorOf(item(review, "reviewTable"))
 
 
 def test_review_reuses_its_window_and_retains_decisions_without_reducing_files(parity_scene, qtbot):

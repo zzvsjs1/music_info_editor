@@ -319,6 +319,31 @@ def test_connection_test_uses_explicit_injected_service_without_live_runtime(loo
     assert facade.connection_service(ProvidersSettings("vgmdb")) is facade._service
 
 
+def test_lookup_availability_reuses_unchanged_album_evidence(lookup, monkeypatch):
+    from metadata_polisher.session import lookup_editing
+
+    host, facade, _ = lookup
+    original = lookup_editing.build_release_search_query
+    queried = []
+
+    def build(group):
+        queried.append(group.group_id)
+        return original(group)
+
+    monkeypatch.setattr(lookup_editing, "build_release_search_query", build)
+    assert facade.canFind and facade.canFindAll
+    queried.clear()
+    host.changed.emit()
+    assert facade.canFind and facade.canFindAll
+    assert not queried
+
+    host.app_settings = replace(
+        host.app_settings, providers=replace(host.app_settings.providers, selected_provider_id=None),
+    )
+    assert not facade.canFind and not facade.canFindAll
+    assert not host.executor.pending
+
+
 def test_find_all_availability_stops_after_first_eligible_album(lookup, monkeypatch):
     from metadata_polisher.session import lookup_editing
 
@@ -375,7 +400,9 @@ def test_musicbrainz_contact_is_visible_before_any_candidate_window(qapp, qtbot,
         contact = window.findChild(QQuickWindow, "quickMusicBrainzContactWindow")
         assert contact is not None
         qtbot.waitUntil(contact.isVisible)
-        assert contact.transientParent() is window
+        # Read the same Qt property without giving PySide's transientParent()
+        # wrapper a back-reference to the main window during scene teardown.
+        assert contact.property("transientParent") is window
         assert not backend.executor.pending
         assert facade._runtime is None
         assert not warnings, warnings

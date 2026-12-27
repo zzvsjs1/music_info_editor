@@ -230,11 +230,12 @@ class FileTableModel(QAbstractTableModel):
         if self._included_file_ids == file_ids:
             return
 
+        changed = self._included_file_ids ^ file_ids
         self._included_file_ids = frozenset(file_ids)
-
-        if self._rows:
+        rows = [index for index, row in enumerate(self._rows) if row.file_id in changed]
+        if rows:
             self.dataChanged.emit(
-                self.index(0, 0), self.index(len(self._rows) - 1, 0), [Qt.ItemDataRole.CheckStateRole],
+                self.index(rows[0], 0), self.index(rows[-1], 0), [Qt.ItemDataRole.CheckStateRole],
             )
 
     def can_add_files(self) -> bool:

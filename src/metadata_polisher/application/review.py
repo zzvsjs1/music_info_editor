@@ -724,6 +724,11 @@ def _hybrid_state(
     )
 
 
+# Local-only reviews repeat this exact, immutable ranking for every field.
+# Derive its reason codes from the same policy without retaining any user data.
+_EMPTY_RANKING = rank_proposals(())
+
+
 def build_field_review_state(
     *,
     field: MetadataField,
@@ -746,12 +751,20 @@ def build_field_review_state(
     if any(proposal.field is not field for proposal in consolidated):
         raise ValueError("every proposal must belong to field")
 
-    ranking = rank_proposals(
-        consolidated,
-        preferred_language=preferred_language,
-        local_texts=local_texts,
-        language_profile_texts=language_profile_texts,
-    )
+    if (
+        not consolidated
+        and preferred_language == "auto"
+        and isinstance(local_texts, tuple) and not local_texts
+        and language_profile_texts is None
+    ):
+        ranking = _EMPTY_RANKING
+    else:
+        ranking = rank_proposals(
+            consolidated,
+            preferred_language=preferred_language,
+            local_texts=local_texts,
+            language_profile_texts=language_profile_texts,
+        )
 
     return _hybrid_state(
         field=field,

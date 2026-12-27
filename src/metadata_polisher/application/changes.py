@@ -749,6 +749,27 @@ _DEFAULT_RENAME_POLICY = FilenameRenderPolicy()
 _DEFAULT_VALIDATION_FACTS = ChangeValidationFacts()
 
 
+def preview_existing_filename(
+    source: LocalMediaFile, template: str, rename_policy: FilenameRenderPolicy,
+) -> FileChangeSet:
+    """Render a read-only suggestion directly from the unedited scan snapshot."""
+    # With no decisions or proposals, all fields keep their existing values.
+    # Only rendering can produce issues here. Any actual rename still goes
+    # through build_change_set with complete reviews and write validation.
+    metadata = source.read_result.metadata
+    decision = RenameDecision.KEEP_FILENAME
+    rename = _derive_rename(source.path, metadata, decision, template, rename_policy, ())
+    return FileChangeSet(
+        file_id=source.file_id,
+        metadata_changes=(),
+        rename_change=None,
+        final_metadata=metadata,
+        rename_decision=decision,
+        rename_preview=rename.preview,
+        validation=ChangeValidationResult(rename.issues),
+    )
+
+
 def build_change_set(
     source: LocalMediaFile,
     reviews: Sequence[FieldReviewState],

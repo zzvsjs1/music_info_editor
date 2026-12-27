@@ -1,10 +1,12 @@
 """Read-only metadata diff rows for the current review scope."""
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, QPersistentModelIndex, Qt
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, QPersistentModelIndex, Qt, Signal
 
 from metadata_polisher.domain.media import LocalMediaFile
 from metadata_polisher.domain.metadata import FieldReadState, MetadataField, Position, metadata_value
@@ -311,8 +313,14 @@ def _diff_rows(
     return tuple(rows)
 
 
+_FIELD_ORDER = tuple(MetadataField)
+type _Rows = tuple[DiffRow, ...] | Callable[[], tuple[DiffRow, ...]]
+
+
 class MetadataDiffModel(QAbstractTableModel):
     """Thin six-column model preserving MetadataField declaration order."""
+
+    proposals_changed = Signal()
 
     def __init__(
         self,
@@ -322,7 +330,7 @@ class MetadataDiffModel(QAbstractTableModel):
     ) -> None:
         super().__init__(parent)
         _validate_file_pair(source_file, reviewed_file)
-        self._rows = (
+        self._rows: _Rows = (
             _diff_rows(source_file, reviewed_file)
             if source_file is not None
             else ()
@@ -336,17 +344,23 @@ class MetadataDiffModel(QAbstractTableModel):
     ) -> None:
         _validate_file_pair(source_file, reviewed_file)
 
-        self.beginResetModel()
-        self._rows = (
+        self._replace_rows(
             _diff_rows(source_file, reviewed_file, written_files)
             if source_file is not None
             else ()
         )
-        self.endResetModel()
 
-    def set_selection(self, state: SessionState, file_ids: tuple[str, ...]) -> None:
+    def set_selection(self, state: SessionState, file_ids: tuple[str, ...], *, defer: bool = False) -> None:
+        # Selecting a range in Files need not build every file's evidence for
+        # a closed review. Publish the fixed field identities immediately and
+        # capture only this immutable snapshot until a value is actually read.
+        project = partial(self._batch_rows, state, file_ids)
+        self._replace_rows(project if defer else project())
+
+    @staticmethod
+    def _batch_rows(state: SessionState, file_ids: tuple[str, ...]) -> tuple[DiffRow, ...]:
         """Present heterogeneous values without manufacturing writable text."""
-        aggregate = aggregate_review_fields(state, file_ids, tuple(MetadataField))
+        aggregate = aggregate_review_fields(state, file_ids, _FIELD_ORDER)
         selected = frozenset(file_ids)
         reviews = reviewed_files_by_id(state)
         per_file = tuple(
@@ -397,18 +411,45 @@ class MetadataDiffModel(QAbstractTableModel):
                 final_changed=any(file_rows[index].final_changed for _, file_rows in per_file),
             ))
 
-        self.beginResetModel()
-        self._rows = tuple(rows)
-        self.endResetModel()
+        return tuple(rows)
+
+    def _materialised_rows(self) -> tuple[DiffRow, ...]:
+        if callable(self._rows):
+            self._rows = self._rows()
+
+        return self._rows
+
+    def _replace_rows(self, rows: _Rows) -> None:
+        # A populated review always has the same ordered field identities.
+        # Keep their Qt indexes and delegates alive when only the values change.
+        previous = self._rows
+        deferred = callable(previous) or callable(rows)
+        had_proposals = not deferred and self.has_proposals
+        count = len(_FIELD_ORDER) if callable(rows) else len(rows)
+        if self.rowCount() != count:
+            self.beginResetModel()
+            self._rows = rows
+            self.endResetModel()
+        elif callable(previous) or callable(rows):
+            self._rows = rows
+            self.dataChanged.emit(self.index(0, 0), self.index(count - 1, len(DIFF_HEADERS) - 1))
+        else:
+            self._rows = rows
+            for index, (old, new) in enumerate(zip(previous, rows, strict=True)):
+                if old != new:
+                    self.dataChanged.emit(self.index(index, 0), self.index(index, len(DIFF_HEADERS) - 1))
+
+        if deferred or had_proposals != self.has_proposals:
+            self.proposals_changed.emit()
 
     @property
     def has_proposals(self) -> bool:
-        return any(3 not in row.placeholder_columns for row in self._rows)
+        return any(3 not in row.placeholder_columns for row in self._materialised_rows())
 
     def field_details(self, fields: tuple[MetadataField, ...]) -> str:
         """Return the highlighted rows in table order, including source evidence."""
         sections = []
-        for row in self._rows:
+        for row in self._materialised_rows():
             if row.field in fields:
                 lines = [FIELD_LABELS[row.field], *(row.detail(column) for column in range(1, len(DIFF_HEADERS)))]
                 sections.append("\n".join((*lines, row.tooltip)))
@@ -416,7 +457,10 @@ class MetadataDiffModel(QAbstractTableModel):
         return "\n\n".join(sections)
 
     def rowCount(self, parent: QModelIndex | QPersistentModelIndex = _ROOT_INDEX) -> int:
-        return 0 if parent.isValid() else len(self._rows)
+        if parent.isValid():
+            return 0
+
+        return len(_FIELD_ORDER) if callable(self._rows) else len(self._rows)
 
     def columnCount(self, parent: QModelIndex | QPersistentModelIndex = _ROOT_INDEX) -> int:
         return 0 if parent.isValid() else len(DIFF_HEADERS)
@@ -429,12 +473,15 @@ class MetadataDiffModel(QAbstractTableModel):
         if (
             not index.isValid()
             or index.model() is not self
-            or not 0 <= index.row() < len(self._rows)
+            or not 0 <= index.row() < self.rowCount()
             or not 0 <= index.column() < len(DIFF_HEADERS)
         ):
             return None
 
-        row = self._rows[index.row()]
+        if role == Qt.ItemDataRole.UserRole:
+            return _FIELD_ORDER[index.row()]
+
+        row = self._materialised_rows()[index.row()]
 
         if role in {Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.AccessibleTextRole}:
             return row.display(index.column())
@@ -456,11 +503,6 @@ class MetadataDiffModel(QAbstractTableModel):
             value = row.values[index.column()]
             return list(value) if isinstance(value, tuple) else []
 
-        if role == Qt.ItemDataRole.UserRole:
-            # Controllers retain this enum across resets; visible row positions
-            # belong only to the current projection and are not review identities.
-            return row.field
-
         return None
 
     def headerData(
@@ -475,8 +517,8 @@ class MetadataDiffModel(QAbstractTableModel):
         if orientation == Qt.Orientation.Horizontal and 0 <= section < len(DIFF_HEADERS):
             return DIFF_HEADERS[section]
 
-        if orientation == Qt.Orientation.Vertical and 0 <= section < len(self._rows):
-            return FIELD_LABELS[self._rows[section].field]
+        if orientation == Qt.Orientation.Vertical and 0 <= section < self.rowCount():
+            return FIELD_LABELS[_FIELD_ORDER[section]]
 
         return None
 
@@ -484,7 +526,7 @@ class MetadataDiffModel(QAbstractTableModel):
         if (
             not index.isValid()
             or index.model() is not self
-            or not 0 <= index.row() < len(self._rows)
+            or not 0 <= index.row() < self.rowCount()
             or not 0 <= index.column() < len(DIFF_HEADERS)
         ):
             return Qt.ItemFlag.NoItemFlags

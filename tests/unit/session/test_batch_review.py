@@ -469,19 +469,121 @@ def test_undo_keeps_usable_batch_members_when_another_group_requires_rescan(newe
     assert undone.library_revision == invalidated.library_revision
 
 
-def test_aggregate_materialises_only_the_selected_local_files(monkeypatch):
-    from metadata_polisher.session import review_previews
+def test_aggregate_reads_only_the_selected_local_files_and_fields(monkeypatch):
+    from metadata_polisher.domain.media import MediaReadResult
 
     files = tuple(make_source(f"{index}.flac") for index in range(6))
     state = make_local_session(*files)
     selected = (files[1].file_id, files[3].file_id)
     requested = []
+    original = MediaReadResult.existing_value
+    ids = {id(source.read_result): source.file_id for source in files}
+
+    def record(result, field):
+        requested.append((ids[id(result)], field))
+        return original(result, field)
+
+    monkeypatch.setattr(MediaReadResult, "existing_value", record)
+    aggregate_review_fields(state, selected, (MetadataField.TITLE,))
+    assert requested == [(file_id, MetadataField.TITLE) for file_id in selected]
+
+
+def test_single_edit_and_undo_do_not_prepare_reviews_for_unrelated_files(monkeypatch):
+    from metadata_polisher.session import review_previews
+
+    files = tuple(make_source(f"{i}.flac") for i in range(8))
+    state = make_local_session(*files)
+    target = files[3].file_id
     original = review_previews.local_reviews
 
-    def record(source):
-        requested.append(source.file_id)
+    def selected_only(source):
+        assert source.file_id == target
         return original(source)
 
-    monkeypatch.setattr(review_previews, "local_reviews", record)
-    aggregate_review_fields(state, selected, (MetadataField.TITLE,))
-    assert tuple(requested) == selected
+    monkeypatch.setattr(review_previews, "local_reviews", selected_only)
+    command = BatchReviewCommand(
+        (target,), (MetadataField.TITLE,), state.revision, BatchReviewAction.SET_COMMON_VALUE, "Revised",
+    )
+    edited = apply_batch_review(state, command, RenameSettings()).state
+    assert final_title(edited, target) == "Revised"
+    assert tuple(item.source.file_id for item in review_undo_targets(edited)) == (target,)
+
+    undone = undo_last_review_action(edited, RenameSettings())
+    assert final_title(undone, target) == files[3].read_result.metadata.title
+    assert not undone.review_undo
+    assert tuple(reviews_by_id(undone)) == (target,)
+
+
+def test_edit_and_undo_validate_one_complete_snapshot_per_command(monkeypatch):
+    from pathlib import Path
+
+    from metadata_polisher.domain.media import UnsupportedMediaFile
+
+    files = (make_source("a.flac"), make_source("b.flac"))
+    other = UnsupportedMediaFile(Path("library/other.ape"))
+    state = replace(make_local_session(*files), unsupported_files=(other,))
+    checked = []
+    original = Path.resolve
+
+    def record(path, strict=False):
+        checked.append(path)
+        return original(path, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", record)
+    command = BatchReviewCommand(
+        (files[0].file_id,), (MetadataField.TITLE,), state.revision, BatchReviewAction.SET_COMMON_VALUE, "Revised",
+    )
+    expected = sorted([state.root, files[0].path, files[1].path, other.path])
+    edited = apply_batch_review(state, command, RenameSettings()).state
+    assert sorted(checked) == expected
+    checked.clear()
+    undone = undo_last_review_action(edited, RenameSettings())
+    assert sorted(checked) == expected
+    assert undone.revision == state.revision + 2
+    assert undone.groups[0].revision == state.groups[0].revision + 2
+
+
+def test_aggregate_local_values_match_prepared_reviews_across_mixed_files():
+    from metadata_polisher.session.review_previews import local_reviews
+
+    files = tuple(make_source(f"{number}.flac", MetadataSnapshot(
+        title="  Intro  ", artists=("A; B", "C"), album="Album", disc=Position(total=2), track=Position(number, 3),
+    )) for number in (1, 2, 3))
+    state = make_local_session(*files)
+    group, = state.groups
+    prepared = tuple(local_reviews(source) for source in files)
+    ids = tuple(file.file_id for file in reversed(files))
+    expected = aggregate_review_fields(state, ids, tuple(MetadataField))
+    for reviews in (prepared, prepared[:1], (ReviewedFileState(ids[0]),)):
+        mixed = replace(state, groups=(replace(group, reviewed_files=reviews),))
+        assert aggregate_review_fields(mixed, ids, tuple(MetadataField)) == expected
+
+    with pytest.raises(ValueError, match="still belong"):
+        aggregate_review_fields(state, (*ids, "removed"), (MetadataField.TITLE,))
+
+
+@pytest.mark.parametrize("template", ["[%discnumber%.]%tracknumber%. %title%", "%title%", "%invalid%"])
+def test_local_filename_previews_match_full_reviews_without_constructing_them(monkeypatch, template):
+    from metadata_polisher.session import review_previews
+
+    files = (
+        make_source("first.flac", MetadataSnapshot(title="Occupied", track=Position(2), disc=Position(1))),
+        make_source("Occupied.flac", MetadataSnapshot(title="Part: II", track=Position(1))),
+        make_source("third.flac", MetadataSnapshot()),
+    )
+    state = make_local_session(*files)
+    group, = state.groups
+    reviewed = tuple(review_previews.local_reviews(source) for source in files)
+    prepared = replace(state, groups=(replace(group, reviewed_files=reviewed),))
+    ids = frozenset(selected_ids(state))
+    settings = RenameSettings(template=template, minimum_track_digits=3, minimum_disc_digits=2)
+    expected = review_previews.scoped_filename_previews(prepared, ids, frozenset(), settings)
+
+    def unexpected_review(source):
+        pytest.fail(f"Preview constructed a review for {source.file_id}")
+
+    monkeypatch.setattr(review_previews, "local_reviews", unexpected_review)
+    actual = review_previews.scoped_filename_previews(state, ids, frozenset(), settings)
+    assert len(actual) == len(files)
+    assert actual == expected
+    assert all(not change.metadata_changes and not change.rename_requested for change in actual)

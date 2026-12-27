@@ -17,15 +17,7 @@ Control {
     verticalPadding: 8
     horizontalPadding: 16
     implicitHeight: Math.max(52, implicitContentHeight + verticalPadding * 2)
-    background: Rectangle {
-        color: theme.bar
-        Rectangle {
-            anchors.bottom: parent.bottom
-            width: parent.width
-            height: 1
-            color: theme.divider
-        }
-    }
+    background: Rectangle { color: theme.bar }
 
     contentItem: RowLayout {
         spacing: 8
@@ -53,7 +45,7 @@ Control {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             implicitHeight: Math.max(36, contentHeight + 12)
-            leftPadding: 10
+            leftPadding: 34
             rightPadding: 10
             verticalAlignment: TextInput.AlignVCenter
             readOnly: !bar.editable
@@ -72,8 +64,15 @@ Control {
                 visible: bar.editable && (field.activeFocus || field.hovered || !field.text.length)
                 radius: 6
                 color: theme.base
-                border.color: field.activeFocus ? theme.accent : theme.divider
-                border.width: field.activeFocus ? 2 : 1
+                border.color: field.activeFocus ? theme.accent : theme.ink
+                border.width: field.activeFocus ? 2 : theme.highContrast ? 1 : 0
+            }
+            AppIcon {
+                anchors.left: parent.left
+                anchors.leftMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                glyph: AppIcon.Folder
+                color: field.activeFocus ? theme.accent : theme.secondary
             }
             Label {
                 anchors.fill: parent

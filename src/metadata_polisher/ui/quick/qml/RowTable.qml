@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Templates as T
 
 // Small immutable row projections share one interaction surface. Selection is
 // identified by the supplied stable id; checkbox intent remains in the backend.
@@ -56,11 +57,11 @@ Control {
     UiMetrics { id: metrics }
     FontMetrics { id: textMetrics; font: root.font }
 
-    readonly property real rowHeight: Math.max(30, textMetrics.height + metrics.spacingLarge)
-    readonly property real headerHeight: Math.max(26, textMetrics.height + metrics.spacing)
+    readonly property real rowHeight: Math.max(32, Math.ceil(textMetrics.height) + metrics.spacingLarge)
+    readonly property real headerHeight: Math.max(34, Math.ceil(textMetrics.height) + metrics.spacingLarge)
     readonly property real horizontalScrollBarHeight: horizontalScrollBar.implicitHeight
     AppTheme { id: theme; target: root }
-    readonly property color gridColour: theme.divider
+    readonly property int cellPadding: 8
 
     enum SortKind { TextSort, NumberSort, DurationSort, BooleanSort }
 
@@ -325,7 +326,10 @@ Control {
         event.accepted = true;
     }
 
-    Keys.onPressed: function(event) { handleKey(event); }
+    Keys.onPressed: function(event) {
+        root.focusReason = Qt.TabFocusReason;
+        handleKey(event);
+    }
     onCurrentIdChanged: {
         if (preferencesReady) {
             restoreSelection();
@@ -359,14 +363,12 @@ Control {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.minimumHeight: root.headerHeight + root.rowHeight + root.horizontalScrollBarHeight + 2
-            // Leave unused viewport space in the window surface colour. Data
-            // rows keep palette.base so a small result set stays legible.
-            color: root.palette.window
-            border.color: root.activeFocus || list.activeFocus ? theme.accent : theme.divider
+            color: theme.base
             clip: true
 
-            Item {
+            Rectangle {
                 id: header
+                color: theme.surface
                 anchors.top: parent.top
                 anchors.left: parent.left
                 anchors.right: parent.right
@@ -388,7 +390,7 @@ Control {
                     Repeater {
                         model: root.columnDefinitions
 
-                        delegate: Button {
+                        delegate: T.Button {
                             id: heading
                             required property var modelData
                             required property int index
@@ -396,9 +398,11 @@ Control {
                             height: header.height
                             visible: width > 0
                             text: modelData.label
-                            flat: true
-                            padding: metrics.spacingSmall
-                            rightPadding: root.sortable ? metrics.spacingLarge * 2 : padding
+                            hoverEnabled: root.sortable
+                            font.weight: Font.Medium
+                            padding: root.cellPadding
+                            readonly property bool sorted: root.sortable && root.sortKey === modelData.key
+                            rightPadding: sorted ? 22 : padding
                             Accessible.name: modelData.label
                             Accessible.description: !root.sortable ? "" : root.sortKey === modelData.key
                                 ? "Sorted " + (root.sortDescending ? "descending" : "ascending")
@@ -407,21 +411,29 @@ Control {
                             ToolTip.visible: hovered && root.sortable
                             ToolTip.text: Accessible.description
 
-                            Rectangle {
-                                anchors.top: parent.top
-                                anchors.bottom: parent.bottom
-                                anchors.right: parent.right
-                                width: 1
-                                color: root.gridColour
-                                visible: root.gridLines
+                            contentItem: Text {
+                                text: heading.text
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                font: heading.font
+                                verticalAlignment: Text.AlignVCenter
+                                horizontalAlignment: heading.modelData.checkable ? Text.AlignHCenter : Text.AlignLeft
+                                color: heading.hovered && theme.highContrast ? theme.selectedText : theme.secondary
+                            }
+
+                            background: Rectangle {
+                                color: heading.hovered ? theme.hover : "transparent"
+                                border.width: heading.visualFocus ? 2 : 0
+                                border.color: theme.focusColour(heading.hovered)
                             }
 
                             Label {
                                 anchors.right: parent.right
                                 anchors.rightMargin: metrics.spacing
                                 anchors.verticalCenter: parent.verticalCenter
-                                visible: root.sortable && root.sortKey === heading.modelData.key
+                                visible: heading.sorted
                                 text: root.sortDescending ? "▾" : "▴"
+                                color: heading.contentItem.color
                             }
 
                             onClicked: {
@@ -466,14 +478,13 @@ Control {
                     }
                 }
 
-                // The header rule also covers space after the final column.
                 Rectangle {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     height: 1
-                    color: root.gridColour
-                    visible: root.gridLines
+                    color: theme.ink
+                    visible: theme.highContrast
                 }
             }
 
@@ -483,8 +494,7 @@ Control {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
-                anchors.margins: 1
-                anchors.bottomMargin: root.horizontalScrollBarHeight + 1
+                anchors.bottomMargin: root.horizontalScrollBarHeight
                 clip: true
                 model: root.displayRows
                 currentIndex: root.currentIndex
@@ -492,8 +502,7 @@ Control {
                 flickableDirection: Flickable.AutoFlickDirection
                 boundsBehavior: Flickable.StopAtBounds
                 keyNavigationEnabled: false
-                activeFocusOnTab: true
-                Keys.onPressed: function(event) { root.handleKey(event); }
+                activeFocusOnTab: false
                 ScrollBar.vertical: AppScrollBar { active: true }
 
                 // Reserve a gutter inside the table frame, above the separate
@@ -522,12 +531,24 @@ Control {
                     required property int index
                     width: root.totalWidth
                     height: root.rowHeight
-                    color: root.currentIndex === index ? theme.selection : root.palette.base
+                    color: root.currentIndex === index ? theme.selection
+                        : rowHover.hovered && !theme.highContrast ? theme.rowHover : theme.base
+
+                    HoverHandler { id: rowHover }
+
+                    Rectangle {
+                        width: parent.width
+                        anchors.bottom: parent.bottom
+                        height: 1 / Screen.devicePixelRatio
+                        color: theme.rowDivider
+                        visible: root.gridLines && root.currentIndex !== row.index
+                    }
 
                     MouseArea {
                         anchors.fill: parent
                         onClicked: {
-                            list.forceActiveFocus();
+                            root.forceActiveFocus(Qt.MouseFocusReason);
+                            root.focusReason = Qt.MouseFocusReason;
                             root.selectRow(row.index);
                         }
                         onDoubleClicked: root.activated(String(row.modelData.id))
@@ -547,29 +568,10 @@ Control {
                                 height: row.height
                                 visible: width > 0
 
-                                // Draw inside each cell so scrolling and column
-                                // resizing keep both dividers aligned with text.
-                                Rectangle {
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.bottom: parent.bottom
-                                    height: 1
-                                    color: root.gridColour
-                                    visible: root.gridLines
-                                }
-
-                                Rectangle {
-                                    anchors.top: parent.top
-                                    anchors.bottom: parent.bottom
-                                    anchors.right: parent.right
-                                    width: 1
-                                    color: root.gridColour
-                                    visible: root.gridLines
-                                }
-
                                 Label {
                                     anchors.fill: parent
-                                    anchors.margins: metrics.spacingSmall
+                                    anchors.leftMargin: root.cellPadding
+                                    anchors.rightMargin: root.cellPadding
                                     visible: !cell.modelData.checkable && !cell.modelData.custom
                                     // Rows are one line. Keep the original line breaks
                                     // in the copyable details panel and tooltip.
@@ -578,20 +580,32 @@ Control {
                                     elide: Text.ElideMiddle
                                     verticalAlignment: Text.AlignVCenter
                                     color: root.currentIndex === row.index
-                                        ? theme.selectedText : root.palette.text
+                                        ? theme.selectedText : theme.ink
                                     ToolTip.visible: hover.hovered
                                     ToolTip.text: String(row.modelData[cell.modelData.detailKey || cell.modelData.key] ?? "")
                                     HoverHandler { id: hover }
                                 }
 
-                                CheckBox {
+                                Loader {
                                     anchors.centerIn: parent
-                                    visible: cell.modelData.checkable === true
-                                    checked: row.modelData[cell.modelData.key] === true
-                                    Accessible.name: cell.modelData.label + " " + String(row.modelData.current || row.modelData.id)
-                                    onClicked: {
-                                        root.selectRow(row.index);
-                                        root.chosen(String(row.modelData.id), checked);
+                                    active: cell.modelData.checkable === true
+                                    sourceComponent: T.CheckBox {
+                                        id: choice
+                                        implicitWidth: root.rowHeight
+                                        implicitHeight: root.rowHeight
+                                        checked: row.modelData[cell.modelData.key] === true
+                                        Accessible.name: cell.modelData.label + " " + String(row.modelData.current || row.modelData.id)
+                                        indicator: CheckIndicator { control: choice; selected: row.index === root.currentIndex }
+                                        background: Rectangle {
+                                            color: "transparent"
+                                            border.width: choice.visualFocus ? 2 : 0
+                                            border.color: theme.focusColour(row.index === root.currentIndex)
+                                            radius: 4
+                                        }
+                                        onClicked: {
+                                            root.selectRow(row.index);
+                                            root.chosen(String(row.modelData.id), checked);
+                                        }
                                     }
                                 }
 
@@ -609,6 +623,12 @@ Control {
                         }
                     }
                 }
+            }
+
+            TableFocus {
+                colours: theme
+                keyboardFocus: root.visualFocus
+                headerBottom: header.height
             }
         }
 

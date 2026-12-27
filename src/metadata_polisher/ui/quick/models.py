@@ -47,6 +47,8 @@ class QuickTableModel(QSortFilterProxyModel):
     def __init__(self, source: QAbstractItemModel, parent: QObject, *, sortable: bool = False) -> None:
         super().__init__(parent)
         self._highlighted: frozenset[str] = frozenset()
+        self._visible_ids: tuple[str, ...] | None = None
+        self._row_by_id: dict[str, int] = {}
         self._sortable = sortable
         self._sort_column = -1
         self._sort_descending = False
@@ -55,9 +57,17 @@ class QuickTableModel(QSortFilterProxyModel):
         # deliberate sort requests still apply the selected order.
         self.setDynamicSortFilter(False)
         self.setSourceModel(source)
-        source.dataChanged.connect(self._source_data_changed)
+        # Identity is immutable within a source snapshot. Only structural
+        # changes and proxy reordering can move an identity to a different row.
+        self.modelReset.connect(self._clear_order)
+        self.layoutChanged.connect(self._clear_order)
+        self.rowsInserted.connect(self._clear_order)
+        self.rowsRemoved.connect(self._clear_order)
+        self.rowsMoved.connect(self._clear_order)
+        if isinstance(source, FileTableModel):
+            source.dataChanged.connect(self._source_data_changed)
         if isinstance(source, MetadataDiffModel):
-            source.modelReset.connect(self.proposalsChanged)
+            source.proposals_changed.connect(self.proposalsChanged)
         self._apply_sort()
 
     def _has_proposals(self) -> bool:
@@ -131,9 +141,25 @@ class QuickTableModel(QSortFilterProxyModel):
             right_text.casefold(), right_text, str(right.data(Qt.ItemDataRole.UserRole)),
         )
 
+    def _clear_order(self) -> None:
+        self._visible_ids = None
+        self._row_by_id.clear()
+
     def visible_ids(self) -> tuple[str, ...]:
         """Resolve current visual rows to stable identities for navigation."""
-        return tuple(str(self.index(row, 0).data(self.IDENTITY)) for row in range(self.rowCount()))
+        if self._visible_ids is None:
+            self._visible_ids = tuple(str(self.index(row, 0).data(self.IDENTITY)) for row in range(self.rowCount()))
+            self._row_by_id = {key: row for row, key in enumerate(self._visible_ids)}
+
+        return self._visible_ids
+
+    def row_for_id(self, key: str) -> int:
+        self.visible_ids()
+        return self._row_by_id.get(key, -1)
+
+    def in_visual_order(self, identities: tuple[str, ...]) -> tuple[str, ...]:
+        selected = frozenset(identities)
+        return tuple(key for key in self.visible_ids() if key in selected)
 
     def row_label(self, row: int) -> str:
         """Expose the file, album or field name even when its column is scrolled away."""
@@ -242,15 +268,23 @@ class QuickTableModel(QSortFilterProxyModel):
         if identities == self._highlighted:
             return
 
+        changed = identities ^ self._highlighted
         self._highlighted = identities
-        self._notify_roles([self.HIGHLIGHTED])
+        rows = [row for key in changed if (row := self.row_for_id(key)) >= 0]
+        if rows:
+            self._notify_rows(min(rows), max(rows), self.HIGHLIGHTED)
 
-    def _notify_roles(self, roles: list[int]) -> None:
-        if self.rowCount() and self.columnCount():
-            self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount() - 1, self.columnCount() - 1), roles)
+    def _notify_rows(self, first: int, last: int, role: int) -> None:
+        self.dataChanged.emit(self.index(first, 0), self.index(last, self.columnCount() - 1), [role])
 
-    def _source_data_changed(self, _first: QModelIndex, _last: QModelIndex, roles: list[int]) -> None:
+    def _source_data_changed(self, first: QModelIndex, last: QModelIndex, roles: list[int]) -> None:
         # QSortFilterProxyModel forwards the original roles. Notify the additional
         # Boolean role too, otherwise a reused checkbox can keep its old value.
         if not roles or Qt.ItemDataRole.CheckStateRole in roles:
-            self._notify_roles([self.INCLUDED])
+            if first.row() == last.row():
+                row = self.mapFromSource(first).row()
+                if row >= 0:
+                    self._notify_rows(row, row, self.INCLUDED)
+            elif self.rowCount():
+                # A contiguous source range need not be contiguous after a sort.
+                self._notify_rows(0, self.rowCount() - 1, self.INCLUDED)

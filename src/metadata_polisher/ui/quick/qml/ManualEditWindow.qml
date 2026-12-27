@@ -19,7 +19,8 @@ ApplicationWindow {
     flags: Qt.Dialog | Qt.WindowTitleHint | Qt.WindowSystemMenuHint | Qt.WindowCloseButtonHint
     modality: Qt.WindowModal
     visible: backend.editing
-    color: palette.window
+    color: theme.surface
+    AppTheme { id: theme; target: editor }
 
     UiMetrics {
         id: metrics
