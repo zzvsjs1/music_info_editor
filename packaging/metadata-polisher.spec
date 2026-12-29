@@ -67,7 +67,8 @@ analysis = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # Providers use the HTTPX client. Omit its optional CLI and the Pygments lexers.
+    excludes=["httpx._main", "pygments"],
     noarchive=False,
     optimize=0,
 )

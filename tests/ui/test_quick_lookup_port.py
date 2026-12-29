@@ -105,6 +105,28 @@ def text_item(window, text):
     return max(matches, key=lambda item: item.width())
 
 
+def test_search_prefills_on_first_open_and_discards_cancelled_edits_on_reopen(qtbot):
+    group = make_group(make_media_file("01.flac", title="Opening", album_artists=("Ensemble",), date="2024"))
+    state = SessionState(root=group.files[0].path.parent, groups=(GroupState(group=group),),
+                         selection=GroupSelection(group.group_id))
+
+    with lookup_scene(qtbot, state=state) as (root, backend):
+        lookup = backend.lookupUi
+        assert lookup.beginSearch()
+        search = activate(root, "quickSearchWindow")
+        album = search.findChild(QQuickItem, "quickSearchAlbum")
+        assert album.hasActiveFocus()
+        assert album.property("text") == lookup.searchAlbum
+        assert search.findChild(QQuickItem, "quickSearchArtists").property("text") == lookup.searchArtists
+        assert search.findChild(QQuickItem, "quickSearchYear").property("value") == lookup.searchYear
+
+        album.setProperty("text", "Unsaved draft")
+        lookup.cancelSearch()
+        assert lookup.beginSearch()
+        assert activate(root, "quickSearchWindow") is search
+        assert album.property("text") == lookup.searchAlbum
+
+
 @pytest.mark.parametrize("field", ["quickSearchAlbum", "quickSearchArtists"])
 @pytest.mark.parametrize("key", [Qt.Key.Key_Return, Qt.Key.Key_Enter])
 def test_search_enter_accepts_the_current_draft(qtbot, field, key):
@@ -191,6 +213,22 @@ def test_lookup_tables_restore_original_column_preferences(qtbot, name, preferen
         window = activate(root, name)
         header = text_item(window, column)
         assert header.width() == widths[0]
+
+
+def test_completed_lookup_creates_candidates_without_a_menu_action(qtbot):
+    state, service = candidate_state()
+    with lookup_scene(qtbot, state=state) as (root, backend):
+        lookup = backend.lookupUi
+        lookup._service = service
+        lookup.findSelected()
+        assert root.findChild(QQuickWindow, "quickCandidateWindow") is None
+        backend.executor.run_next()
+        qtbot.waitUntil(lambda: lookup.candidateVisible)
+        candidates = activate(root, "quickCandidateWindow")
+        assert candidates.property("transientParent") is root
+        lookup.closeCandidates()
+        lookup.showCandidates()
+        assert activate(root, "quickCandidateWindow") is candidates
 
 
 def test_candidate_resize_persists_without_retargeting_the_selected_medium(qtbot):

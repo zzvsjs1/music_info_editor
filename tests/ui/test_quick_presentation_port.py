@@ -7,8 +7,9 @@ import sys
 from dataclasses import replace
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent
+from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, Qt
 from PySide6.QtQuick import QQuickWindow
+from PySide6.QtTest import QTest
 
 from metadata_polisher.infrastructure.settings import AppSettings, UiSettings, load_settings, save_settings
 from metadata_polisher.ui.quick.application import create_quick_engine
@@ -62,12 +63,12 @@ def test_help_restores_and_saves_its_size_even_while_still_open(qapp, qtbot, tmp
     backend = QuickBackend(settings=settings, settings_file=path, executor=ControlledExecutor())
     engine = create_quick_engine(backend)
     main = engine.rootObjects()[0]
-    help_window = main.findChild(QQuickWindow, "helpWindow")
-    assert help_window is not None
 
     try:
-        help_window.show()
-        qtbot.waitUntil(lambda: help_window.isVisible())
+        assert QMetaObject.invokeMethod(main, "openHelp")
+        help_window = main.findChild(QQuickWindow, "helpWindow")
+        assert help_window is not None
+        qtbot.waitUntil(help_window.isVisible)
         qtbot.wait(60)
 
         assert (help_window.width(), help_window.height()) == (650, 470)
@@ -91,23 +92,35 @@ def test_help_keeps_the_resized_dimensions_when_reopened(qapp, qtbot, tmp_path):
     backend = QuickBackend(settings_file=tmp_path / "settings.json", executor=ControlledExecutor())
     engine = create_quick_engine(backend)
     main = engine.rootObjects()[0]
-    window = main.findChild(QQuickWindow, "helpWindow")
-    assert window is not None
 
     try:
-        window.show()
+        main.requestActivate()
+        assert QTest.qWaitForWindowActive(main, 2000)
+        QTest.keyClick(main, Qt.Key.Key_F1)
+        window = main.findChild(QQuickWindow, "helpWindow")
+        assert window is not None
         qtbot.waitUntil(window.isVisible)
         window.resize(680, 510)
         qtbot.waitUntil(lambda: window.width() == 680)
         window.close()
         qtbot.waitUntil(lambda: not window.isVisible())
-        window.show()
+
+        backend.openReview()
+        review = main.findChild(QQuickWindow, "metadataReviewWindow")
+        assert review is not None
+        review.requestActivate()
+        assert QTest.qWaitForWindowActive(review, 2000)
+        QTest.keyClick(review, Qt.Key.Key_F1)
         qtbot.waitUntil(window.isVisible)
 
+        assert main.findChildren(QQuickWindow, "helpWindow") == [window]
         assert (window.width(), window.height()) == (680, 510)
     finally:
         backend.shutdown()
-        window.hide()
+
+        for child in main.findChildren(QQuickWindow):
+            child.hide()
+
         main.hide()
         engine.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)

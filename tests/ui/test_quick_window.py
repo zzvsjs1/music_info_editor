@@ -86,6 +86,32 @@ def open_review(window, interface):
     return review
 
 
+def test_secondary_windows_are_created_on_demand_and_settings_is_reused(scene, qtbot):
+    main, interface = scene
+    optional = {
+        "settingsWindow", "helpWindow", "diagnosticsWindow", "matchExplanationWindow",
+        "quickCandidateWindow", "quickMatchExplanationWindow", "quickMusicBrainzContactWindow",
+        "quickSearchWindow", "quickMappingWindow",
+    }
+
+    def created():
+        return {child.objectName() for child in main.findChildren(QQuickWindow)} & optional
+
+    assert not created()
+    assert interface.settingsUi.open()
+    assert created() == {"settingsWindow"}
+    settings = main.findChild(QQuickWindow, "settingsWindow")
+    qtbot.waitUntil(settings.isVisible)
+    assert settings.property("transientParent") is main
+    interface.settingsUi.reject()
+    qtbot.waitUntil(lambda: not settings.isVisible())
+
+    assert interface.settingsUi.open()
+    qtbot.waitUntil(settings.isVisible)
+    assert main.findChildren(QQuickWindow, "settingsWindow") == [settings]
+    interface.settingsUi.reject()
+
+
 def test_qml_window_loads_and_keyboard_edits_the_selected_file(scene, qtbot):
     window, interface = scene
     interface.selectFile("first", False)

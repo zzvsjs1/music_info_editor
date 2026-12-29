@@ -59,11 +59,7 @@ ApplicationWindow {
     Action {
         id: diagnosticsAction
         text: "Diagnostics…"
-        onTriggered: {
-            diagnosticsWindow.show();
-            diagnosticsWindow.raise();
-            diagnosticsWindow.requestActivate();
-        }
+        onTriggered: diagnosticsLoader.present()
     }
 
     Action {
@@ -156,9 +152,7 @@ ApplicationWindow {
     }
 
     function openHelp() {
-        helpWindow.show();
-        helpWindow.raise();
-        helpWindow.requestActivate();
+        helpLoader.present();
     }
 
     function requestScan() {
@@ -1059,31 +1053,72 @@ ApplicationWindow {
         backend: window.backend
     }
 
-    CandidateWindow {
-        lookup: backend.lookupUi
+    // Load synchronously on the first request so the window can take focus
+    // immediately. Keep it alive on close for its layout and subsequent opens.
+    component DeferredWindow: Loader {
+        property bool requested: false
+        active: false
+        onRequestedChanged: {
+            if (requested)
+                active = true;
+        }
+
+        function present() {
+            active = true;
+            item.show();
+            item.raise();
+            item.requestActivate();
+        }
     }
 
-    SearchWindow {
-        lookup: backend.lookupUi
+    DeferredWindow {
+        // The contact prompt can precede the first list of candidates.
+        requested: backend.lookupUi.candidateVisible || backend.lookupUi.contactVisible || backend.lookupUi.whyVisible
+        sourceComponent: CandidateWindow {
+            transientParent: window
+            lookup: window.backend.lookupUi
+        }
     }
 
-    MappingWindow {
-        lookup: backend.lookupUi
+    DeferredWindow {
+        requested: backend.lookupUi.searchVisible
+        sourceComponent: SearchWindow {
+            transientParent: window
+            lookup: window.backend.lookupUi
+        }
     }
 
-    SettingsWindow {
-        settings: backend.settingsUi
-        layout: backend.layoutUi
+    DeferredWindow {
+        requested: backend.lookupUi.mappingVisible
+        sourceComponent: MappingWindow {
+            transientParent: window
+            lookup: window.backend.lookupUi
+        }
     }
 
-    DiagnosticsWindow {
-        id: diagnosticsWindow
-        backend: window.backend
+    DeferredWindow {
+        requested: backend.settingsUi.opened
+        sourceComponent: SettingsWindow {
+            transientParent: window
+            settings: window.backend.settingsUi
+            layout: window.backend.layoutUi
+        }
     }
 
-    HelpWindow {
-        id: helpWindow
-        backend: window.backend
+    DeferredWindow {
+        id: diagnosticsLoader
+        sourceComponent: DiagnosticsWindow {
+            transientParent: window
+            backend: window.backend
+        }
+    }
+
+    DeferredWindow {
+        id: helpLoader
+        sourceComponent: HelpWindow {
+            transientParent: window
+            backend: window.backend
+        }
     }
 
     ApplicationWindow {

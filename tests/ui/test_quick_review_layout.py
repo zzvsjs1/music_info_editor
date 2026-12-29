@@ -110,8 +110,10 @@ def test_hidden_diagnostics_and_collapsed_values_do_no_formatting(scene, qtbot, 
     assert "Second title" in item(review, "fieldDetails").property("text")
     assert "field" in formatted and "diagnostic" not in formatted
     interface.closeReview()
+    assert window.findChild(QQuickWindow, "diagnosticsWindow") is None
+    assert QMetaObject.invokeMethod(item(window, "diagnosticsButton"), "triggered")
     diagnostics = window.findChild(QQuickWindow, "diagnosticsWindow")
-    diagnostics.show()
+    assert diagnostics is not None
     qtbot.waitUntil(lambda: "diagnostic" in formatted)
     diagnostics.close()
     formatted.clear()
