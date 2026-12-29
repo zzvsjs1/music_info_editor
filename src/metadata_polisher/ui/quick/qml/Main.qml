@@ -4,8 +4,9 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Window
 
-ApplicationWindow {
+AppWindow {
     id: window
+    appBar: libraryBar
     required property QtObject backend
     // Qt can mark both a parent window and its transient review active.
     // Only the one with keyboard focus should register their shared shortcuts.
@@ -14,6 +15,7 @@ ApplicationWindow {
                                                && !discardDialog.visible && !backend.confirmationVisible
                                                && !backend.libraryUi.discVisible
     readonly property bool compactHeight: height < metrics.mainCompactHeight
+    readonly property bool scanning: backend.busy && backend.progressKind === "scan"
     readonly property string loadedRoot: backend.libraryLoaded ? backend.rootPath : ""
     property bool discardCloseConfirmed: false
     property string pendingScanPath: ""
@@ -155,6 +157,16 @@ ApplicationWindow {
         helpLoader.present();
     }
 
+    function openProgress() {
+        backend.showProgress();
+        if (progressWindow.visibility === Window.Minimized) {
+            progressWindow.showNormal();
+        }
+
+        progressWindow.raise();
+        progressWindow.requestActivate();
+    }
+
     function requestScan() {
         pendingScanPath = libraryBar.path;
 
@@ -173,6 +185,16 @@ ApplicationWindow {
     }
 
     onLoadedRootChanged: restoreLoadedPath()
+    onScanningChanged: {
+        // A busy notification also invalidates rootPath. Keep the captured
+        // draft on screen until the scan is accepted, fails or is cancelled.
+        if (scanning && pendingScanPath.length) {
+            libraryBar.path = pendingScanPath;
+        } else if (!scanning) {
+            pendingScanPath = "";
+            restoreLoadedPath();
+        }
+    }
 
     function focusAlbumTracks(groupId, reason) {
         if (!groupId.length) {
@@ -280,6 +302,7 @@ ApplicationWindow {
 
         AppBar {
             id: libraryBar
+            captionInset: window.captionInset
             Layout.fillWidth: true
             editable: true
             pathEnabled: window.interactionEnabled
@@ -507,7 +530,7 @@ ApplicationWindow {
                         width: parent.width - 36
                         anchors.centerIn: parent
                         spacing: metrics.controlSpacing
-                        visible: !backend.busy
+                        visible: !backend.busy || window.scanning
                         Rectangle {
                             anchors.horizontalCenter: parent.horizontalCenter
                             width: 64
@@ -528,7 +551,8 @@ ApplicationWindow {
                             font.pixelSize: Math.max(18, window.font.pixelSize + 5)
                             font.weight: Font.DemiBold
                             color: theme.ink
-                            text: libraryBar.path.trim().length ? "Scan your music folder" : "Choose a music folder"
+                            text: window.scanning ? "Scanning your music folder"
+                                : libraryBar.path.trim().length ? "Scan your music folder" : "Choose a music folder"
                         }
                         Label {
                             objectName: "firstScanHint"
@@ -536,7 +560,8 @@ ApplicationWindow {
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.WordWrap
                             color: theme.secondary
-                            text: libraryBar.path.trim().length ? "Select Scan or press Enter in the folder field."
+                            text: window.scanning ? "Reading tags without changing your files."
+                                : libraryBar.path.trim().length ? "Select Scan or press Enter in the folder field."
                                 : "Select Browse, or paste a path above and press Enter."
                         }
                     }
@@ -626,6 +651,7 @@ ApplicationWindow {
                     Layout.leftMargin: 18
                     Layout.rightMargin: 18
                     Layout.preferredHeight: 44
+                    visible: !window.scanning
                     spacing: metrics.controlSpacing
 
                     Label {
@@ -652,6 +678,7 @@ ApplicationWindow {
 
                     ToolButton {
                         id: messages
+                        objectName: "workflowDetailsButton"
                         Layout.minimumWidth: 0
                         visible: !backend.busy && (backend.reviewMessage.length > 0 || backend.scanHasWarnings)
                         checkable: true
@@ -668,6 +695,10 @@ ApplicationWindow {
                         readonly property bool needsAttention: backend.scanHasWarnings || backend.progressFailed
                         onNeedsAttentionChanged: checked = needsAttention
                         onTextChanged: checked = needsAttention
+                        Connections {
+                            target: window.backend
+                            function onScanDetailsChanged() { messages.checked = messages.needsAttention; }
+                        }
                     }
                     Label {
                         objectName: "summaryCountsLabel"
@@ -676,7 +707,7 @@ ApplicationWindow {
                         horizontalAlignment: Text.AlignRight
                         // Keep feedback visible even if the details panel is
                         // closed, especially when a command cannot proceed.
-                        text: backend.reviewMessage || (backend.libraryLoaded ? backend.scanSummary : "")
+                        text: backend.busy ? "" : backend.reviewMessage || (backend.libraryLoaded ? backend.scanSummary : "")
                         textFormat: Text.PlainText
                         maximumLineCount: 1
                         color: theme.secondary
@@ -690,79 +721,79 @@ ApplicationWindow {
         }
 
         RowLayout {
-            spacing: metrics.controlSpacing
+            id: operationBar
+            readonly property bool inlineProgress: !backend.progressVisible || progressWindow.visibility === Window.Minimized
+            spacing: metrics.spacingLarge
             Layout.fillWidth: true
             Layout.leftMargin: 18
             Layout.rightMargin: 18
+            Layout.preferredHeight: Math.max(62, implicitHeight + 12)
             visible: backend.busy
-            Item { Layout.fillWidth: true }
 
-            ToolButton {
-                id: progressButton
-                objectName: "operationStageButton"
-                Layout.preferredWidth: Math.min(180, implicitWidth)
-                Layout.minimumWidth: 40
-                Layout.maximumWidth: 180
-                text: backend.busy ? backend.progressStage : (enabled ? "Progress details…" : "")
-                enabled: backend.busy || backend.progressLog.length > 0
-                Accessible.name: "Progress details: " + backend.progressStage
-                ToolTip.visible: hovered && enabled
-                ToolTip.text: backend.busy ? "Show progress details" : backend.progressStage
-                contentItem: Label {
-                    text: progressButton.text
-                    font: progressButton.font
-                    elide: Text.ElideRight
-                    verticalAlignment: Text.AlignVCenter
-                    horizontalAlignment: Text.AlignHCenter
-                }
-                onClicked: backend.showProgress()
+            Label {
+                Layout.minimumWidth: 0
+                Layout.maximumWidth: window.width * 0.24
+                text: backend.cancelling ? "Cancelling…" : backend.progressStage
+                textFormat: Text.PlainText
+                font.weight: Font.DemiBold
+                color: theme.ink
+                elide: Text.ElideRight
             }
-
-            ProgressBar {
-                visible: backend.busy
-                Layout.preferredWidth: 140
+            Label {
+                objectName: "inlineProgressCount"
+                visible: operationBar.inlineProgress && text.length > 0
+                text: backend.progressCount
+                color: theme.secondary
+            }
+            AppProgressBar {
+                objectName: "inlineProgress"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 48
+                visible: operationBar.inlineProgress
+                Accessible.name: backend.progressStage
                 indeterminate: backend.progress < 0
                 value: Math.max(0, backend.progress)
             }
-
+            Label {
+                visible: operationBar.inlineProgress && backend.progressPercent >= 0
+                text: backend.progressPercent + "%"
+                color: theme.ink
+                font.weight: Font.DemiBold
+            }
+            Item { Layout.fillWidth: true; visible: !operationBar.inlineProgress }
+            ActionButton {
+                objectName: "operationStageButton"
+                text: "Details"
+                flat: true
+                enabled: backend.busy || backend.progressLog.length > 0
+                Accessible.name: "Progress details: " + backend.progressStage
+                onClicked: window.openProgress()
+            }
             ActionButton {
                 objectName: "cancelButton"
-                text: backend.cancelling ? "Cancelling…" : "Cancel operation"
+                text: "Cancel"
                 visible: backend.busy
                 enabled: backend.busy && !backend.cancelling
                 onClicked: backend.cancelScan()
             }
         }
 
-        AppScrollView {
+        ScanMessages {
+            backend: window.backend
+            textName: "statusText"
+            accessibleName: "Workflow messages"
+            lines: window.compactHeight ? 1 : 2
+            message: window.backend.reviewMessage
             Layout.fillWidth: true
             Layout.minimumHeight: implicitHeight
             Layout.preferredHeight: implicitHeight
             Layout.maximumHeight: implicitHeight
-            implicitHeight: Math.ceil(statusMetrics.height) * (window.compactHeight ? 1 : 2)
-                + statusText.topPadding + statusText.bottomPadding + 2
-            visible: messages.visible && messages.checked
-            clip: true
-            contentWidth: availableWidth
-            FontMetrics {
-                id: statusMetrics
-                font: statusText.font
-            }
-
-            TextArea {
-                id: statusText
-                objectName: "statusText"
-                text: messages.text + (backend.scanHasWarnings ? "\n" + backend.scanDetails : "")
-                textFormat: TextEdit.PlainText
-                readOnly: true
-                selectByMouse: true
-                wrapMode: TextEdit.WrapAnywhere
-                Accessible.name: "Workflow messages"
-            }
+            visible: window.visible && messages.visible && messages.checked
         }
 
         Rectangle {
             Layout.fillWidth: true
+            visible: !window.scanning
             implicitHeight: Math.max(62, batchActions.implicitHeight + 16)
             color: theme.surface
             Rectangle {
@@ -848,7 +879,7 @@ ApplicationWindow {
         MenuItem {
             text: "Progress details…"
             visible: backend.progressLog.length > 0
-            onTriggered: backend.showProgress()
+            onTriggered: window.openProgress()
         }
 
         MenuSeparator { }
@@ -1046,6 +1077,7 @@ ApplicationWindow {
     }
 
     ProgressWindow {
+        id: progressWindow
         backend: window.backend
     }
 

@@ -1,10 +1,12 @@
 """Native FLAC/Vorbis comment adapter with canonical managed-field writes."""
 
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
+from io import SEEK_CUR, SEEK_END
 from pathlib import Path
-from typing import Protocol, cast
+from typing import BinaryIO, Protocol, cast
 
-from mutagen.flac import FLAC
+from mutagen.flac import FLAC, Picture, VCFLACDict
+from mutagen.flac import error as FlacError
 
 from metadata_polisher.domain.errors import Issue, MediaErrorCode
 from metadata_polisher.domain.media import MediaReadResult, StreamInfo
@@ -17,7 +19,13 @@ from metadata_polisher.domain.metadata import (
     Position,
     metadata_value,
 )
-from metadata_polisher.formats.base import MediaFormatError, TagReadResult, VerificationResult
+from metadata_polisher.formats.base import (
+    MediaFormatError,
+    PreparedRead,
+    StreamProbe,
+    TagReadResult,
+    VerificationResult,
+)
 
 
 class _FlacInfo(Protocol):
@@ -60,31 +68,65 @@ def _load_flac(path: Path) -> _FlacFile:
     return cast(_FlacFile, FLAC(path))  # type: ignore[no-untyped-call]
 
 
-def _find_value(tags: Mapping[str, object] | None, keys: Sequence[str]) -> tuple[bool, object | None]:
+class _ScanPicture(Picture):
+    """Skip artwork while scanning. Normal reads and writes still load every byte."""
+
+    def load(self, data: BinaryIO) -> None:
+        # Like Mutagen, follow the internal lengths (RFC 9639 §8.8) even if
+        # the 24-bit block length wrapped. Its strict reader checks that the
+        # fixed fields exist. Comments may follow the last picture.
+        media_type_length = int.from_bytes(data.read(8)[4:], "big")
+        data.seek(media_type_length, SEEK_CUR)
+        description_length = int.from_bytes(data.read(4), "big")
+        data.seek(description_length, SEEK_CUR)
+        image_length = int.from_bytes(data.read(20)[16:], "big")
+        end = data.tell() + image_length
+
+        # Seeking alone would silently accept a truncated final picture.
+        if end > data.seek(0, SEEK_END):
+            raise FlacError("Truncated FLAC picture")
+
+        data.seek(end)
+
+    def write(self) -> bytes:
+        raise RuntimeError("A scan-only picture cannot be written")
+
+
+class _ScanFlac(FLAC):
+    # Never mutate Mutagen's shared dispatch table or reuse this object for Apply.
+    METADATA_BLOCKS = [_ScanPicture if block is Picture else block for block in FLAC.METADATA_BLOCKS]
+
+
+def _load_scan_flac(source: Path | BinaryIO) -> _FlacFile:
+    return cast(_FlacFile, _ScanFlac(source))  # type: ignore[no-untyped-call]
+
+
+def _index_comments(tags: Mapping[str, object] | VCFLACDict | None) -> Mapping[str, object]:
     if tags is None:
-        return False, None
+        return {}
 
-    # Mutagen's VCommentDict deliberately iterates (key, value) pairs rather than
-    # dictionary keys, so all key-oriented operations must use keys() explicitly.
-    keys_by_case = {key.casefold(): key for key in tags.keys()}  # noqa: SIM118
+    if isinstance(tags, VCFLACDict):
+        # Mutagen stores ordered (key, value) pairs. Both keys() and each
+        # individual lookup walk that list. Group repeats once, in file order.
+        comments: dict[str, list[str]] = {}
+        for key, value in tags:
+            comments.setdefault(key.casefold(), []).append(value)
 
-    for candidate in keys:
-        actual_key = keys_by_case.get(candidate.casefold())
+        return comments
 
-        if actual_key is not None:
-            return True, tags[actual_key]
-
-    return False, None
+    return {key.casefold(): value for key, value in tags.items()}
 
 
 def _read_text_values(
-    tags: Mapping[str, object] | None,
-    keys: Sequence[str],
+    tags: Mapping[str, object],
+    key: str,
 ) -> TagReadResult[tuple[str, ...]]:
-    present, raw_value = _find_value(tags, keys)
+    folded = key.casefold()
 
-    if not present:
+    if folded not in tags:
         return TagReadResult((), FieldReadState.MISSING)
+
+    raw_value = tags[folded]
 
     if not isinstance(raw_value, (list, tuple)):
         return TagReadResult((), FieldReadState.UNREADABLE, "Vorbis value was not a list of strings")
@@ -101,10 +143,10 @@ def _read_text_values(
 
 
 def _read_single_value(
-    tags: Mapping[str, object] | None,
+    tags: Mapping[str, object],
     key: str,
 ) -> TagReadResult[str | None]:
-    text_read = _read_text_values(tags, (key,))
+    text_read = _read_text_values(tags, key)
 
     if text_read.read_state is not FieldReadState.PRESENT:
         return TagReadResult(None, text_read.read_state, text_read.detail)
@@ -116,7 +158,7 @@ def _read_single_value(
 
 
 def _read_position_component(
-    tags: Mapping[str, object] | None,
+    tags: Mapping[str, object],
     keys: Sequence[str],
 ) -> TagReadResult[int | None]:
     """Compare every repeat/alias numerically instead of choosing dictionary order."""
@@ -125,7 +167,7 @@ def _read_position_component(
     numbers: set[int] = set()
 
     for key in keys:
-        text_read = _read_text_values(tags, (key,))
+        text_read = _read_text_values(tags, key)
 
         if text_read.read_state is FieldReadState.UNREADABLE:
             return TagReadResult(None, text_read.read_state, text_read.detail)
@@ -145,7 +187,7 @@ def _read_position_component(
 
 
 def _read_position(
-    tags: Mapping[str, object] | None,
+    tags: Mapping[str, object],
     number_keys: Sequence[str],
     total_keys: Sequence[str],
 ) -> TagReadResult[Position]:
@@ -156,7 +198,7 @@ def _read_position(
     totals: set[int] = set()
 
     for key in number_keys:
-        text_read = _read_text_values(tags, (key,))
+        text_read = _read_text_values(tags, key)
 
         if text_read.read_state is FieldReadState.UNREADABLE:
             return TagReadResult(Position(), text_read.read_state, text_read.detail)
@@ -303,12 +345,28 @@ class FlacAdapter:
     format_id = "flac"
     extensions = frozenset({".flac"})
 
-    def __init__(self, loader: FlacLoader = _load_flac) -> None:
-        self._loader = loader
+    def __init__(self, loader: FlacLoader | None = None) -> None:
+        self._loader = loader if loader is not None else _load_flac
+        self._scan_loader = loader if loader is not None else _load_scan_flac
 
     def can_handle(self, path: Path) -> bool:
         self._loader(path)
         return True
+
+    def prepare_scan(self, path: Path) -> PreparedRead:
+        audio = self._scan_loader(path)
+        return PreparedRead(self.format_id, lambda: self._decode(audio))
+
+    def scan_stream_reader(self, path: Path) -> StreamProbe | None:
+        # Injected loaders have a path contract and may do their own I/O.
+        if self._scan_loader is not _load_scan_flac:
+            return None
+
+        def prepare(stream: BinaryIO) -> PreparedRead:
+            audio = _load_scan_flac(stream)
+            return PreparedRead(self.format_id, lambda: self._decode(audio))
+
+        return prepare
 
     def read(self, path: Path) -> MediaReadResult:
         try:
@@ -321,7 +379,10 @@ class FlacAdapter:
                 cause=error,
             ) from error
 
-        tags = cast(Mapping[str, object] | None, audio.tags)
+        return self._decode(audio)
+
+    def _decode(self, audio: _FlacFile) -> MediaReadResult:
+        tags = _index_comments(audio.tags)
         states: dict[MetadataField, FieldReadState] = {}
         issues: list[Issue] = []
         single_values: dict[MetadataField, str | None] = {}
@@ -336,7 +397,7 @@ class FlacAdapter:
                 issues.append(_read_issue(field, single_read.detail))
 
         for field, key in _MULTI_KEYS.items():
-            multi_read = _read_text_values(tags, (key,))
+            multi_read = _read_text_values(tags, key)
             multi_values[field] = multi_read.value
             states[field] = multi_read.read_state
 

@@ -45,6 +45,7 @@ from metadata_polisher.domain.metadata import (
     Position,
 )
 from metadata_polisher.domain.review import FieldConfidence, FieldProposal, FieldReviewState
+from metadata_polisher.execution.cancellation import MutableCancellationToken, OperationCancelledError
 from metadata_polisher.matching.release_scoring import (
     MatchClassification,
     MatchEvidence,
@@ -699,6 +700,68 @@ def test_selection_is_typed_validated_and_does_not_change_semantic_revisions() -
 
     with pytest.raises(ValueError, match="unsupported files"):
         replace(state, unsupported_files=(), selection=UnsupportedSelection())
+
+
+def test_switching_albums_uses_only_the_captured_library(monkeypatch: pytest.MonkeyPatch) -> None:
+    first = GroupState(group=make_group("first"))
+    second = GroupState(group=make_group("second", files=(make_file("02.flac"),)))
+    state = SessionState(
+        root=Path("library"),
+        groups=(first, second),
+        selection=GroupSelection("first"),
+        unsupported_files=(UnsupportedMediaFile(Path("library/other.ape")),),
+    )
+
+    def unexpected_resolve(path: Path, strict: bool = False) -> Path:
+        raise AssertionError(f"Navigation accessed the filesystem for {path}")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "resolve", unexpected_resolve)
+        switched = set_selection(state, GroupSelection("second"))
+        unsupported = set_selection(switched, UnsupportedSelection())
+
+        with pytest.raises(ValueError, match="selected group must exist"):
+            set_selection(switched, GroupSelection("missing"))
+
+    assert switched.selection == GroupSelection("second")
+    assert unsupported.selection == UnsupportedSelection()
+
+
+def test_reusing_a_snapshot_never_bypasses_cancellable_path_validation() -> None:
+    state = SessionState(root=Path("library"), groups=(GroupState(group=make_group()),))
+    token = MutableCancellationToken()
+    token.cancel()
+
+    with pytest.raises(OperationCancelledError):
+        replace(state, _scan_origin=state, cancellation=token)
+
+
+def test_changed_library_cannot_inherit_a_previous_root_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    source = make_file()
+    group = GroupState(group=make_group(files=(source,)))
+    state = SessionState(root=Path("library"), groups=(group,))
+    outside = Path("library-other/01.flac")
+    moved = replace(group, group=replace(group.group, files=(replace(source, path=outside),)))
+
+    with pytest.raises(ValueError, match="inside the scan root"):
+        replace(state, _scan_origin=state, root=Path("elsewhere"))
+
+    with pytest.raises(ValueError, match="inside the scan root"):
+        replace(state, _scan_origin=state, groups=(moved,))
+
+    with pytest.raises(ValueError, match="inside the scan root"):
+        replace(state, _scan_origin=state, unsupported_files=(UnsupportedMediaFile(outside),))
+
+    # A link may have been redirected since the last scan. A new library
+    # revision must validate it even if all the in-memory paths were reused.
+    resolve = Path.resolve
+
+    def redirected(path: Path, strict: bool = False) -> Path:
+        return resolve(outside if path == source.path else path, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", redirected)
+    with pytest.raises(ValueError, match="inside the scan root"):
+        replace(state, _scan_origin=state, revision=1, library_revision=1)
 
 
 def test_active_operation_target_is_independent_of_visible_selection() -> None:

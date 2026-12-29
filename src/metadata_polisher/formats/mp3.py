@@ -10,7 +10,7 @@ from mutagen.mp3 import MP3
 from metadata_polisher.domain.errors import Issue, MediaErrorCode
 from metadata_polisher.domain.media import MediaReadResult, StreamInfo
 from metadata_polisher.domain.metadata import MetadataChange, MetadataField, MetadataSnapshot
-from metadata_polisher.formats.base import MediaFormatError, VerificationResult
+from metadata_polisher.formats.base import MediaFormatError, PreparedRead, VerificationResult
 from metadata_polisher.formats.id3_codec import Id3TagCodec
 from metadata_polisher.formats.id3_policy import (
     read_id3v1_tail,
@@ -73,6 +73,10 @@ class Mp3Adapter:
         self._loader(path)
         return True
 
+    def prepare_scan(self, path: Path) -> PreparedRead:
+        audio = self._loader(path)
+        return PreparedRead(self.format_id, lambda: self._decode(audio))
+
     def read(self, path: Path) -> MediaReadResult:
         try:
             audio = self._loader(path)
@@ -84,6 +88,9 @@ class Mp3Adapter:
                 cause=error,
             ) from error
 
+        return self._decode(audio)
+
+    def _decode(self, audio: _Mp3File) -> MediaReadResult:
         # Reading must never mutate a tagless user file merely to obtain a complete
         # set of MISSING field states.
         tags = audio.tags if audio.tags is not None else _empty_id3()

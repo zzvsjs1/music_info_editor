@@ -27,10 +27,13 @@ def presentation_scene(qapp, qtbot, tmp_path, request):
     warnings = []
 
     try:
-        if getattr(request, "param", None) is not None:
-            qapp.setFont(QFont("Segoe UI", request.param))
-
+        parameter = getattr(request, "param", None)
         settings = AppSettings(external_tools={"Player": "player.exe"})
+        if isinstance(parameter, UiSettings):
+            settings = replace(settings, ui=parameter)
+        elif parameter is not None:
+            qapp.setFont(QFont("Segoe UI", parameter))
+
         backend = QuickBackend(
             settings=settings, settings_file=tmp_path / "settings.json", executor=ControlledExecutor(),
         )
@@ -476,6 +479,34 @@ def test_selected_external_tool_uses_the_highlighted_text_colour(presentation_sc
 
     assert labels
     assert labels[0].property("color") == qapp.palette().highlightedText().color()
+
+
+@pytest.mark.parametrize("presentation_scene", [UiSettings(dialog_sizes={"MetadataReviewWindow": (800, 520)})],
+                         indirect=True)
+def test_review_preserves_saved_client_size_when_shown(presentation_scene, qtbot):
+    window, backend = presentation_scene
+    backend.set_state(changed_local_session())
+    review = window.findChild(QQuickWindow, "metadataReviewWindow")
+    area = review.screen().availableGeometry()
+    expected = (min(800, area.width() - 32), min(520, area.height() - 64))
+    previous_position = None
+    for _ in range(2):
+        backend.openReview()
+        qtbot.waitUntil(review.isExposed)
+        wait_for_frame(review)
+        assert (review.width(), review.height()) == expected
+        if previous_position is not None and review.property("integratedTitleBar"):
+            assert review.position() == previous_position
+
+        # Closing releases the native handle. The next frame must still
+        # accept its first resize without adding another set of margins.
+        expected = (expected[0] - 24, expected[1] - 12)
+        review.resize(*expected)
+        wait_for_frame(review)
+        assert (review.width(), review.height()) == expected
+        previous_position = review.position()
+        review.close()
+        qtbot.waitUntil(lambda: not review.isVisible())
 
 
 def test_first_maximised_launch_retains_normal_geometry(qapp, qtbot, tmp_path):

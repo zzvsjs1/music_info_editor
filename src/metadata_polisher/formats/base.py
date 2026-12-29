@@ -1,8 +1,9 @@
 """Format adapter contract separating semantic metadata from physical tags."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import BinaryIO, Protocol, runtime_checkable
 
 from metadata_polisher.domain.errors import Issue, MediaErrorCode
 from metadata_polisher.domain.media import MediaReadResult, StreamInfo
@@ -82,3 +83,33 @@ class MediaFormatAdapter(Protocol):
         changed_fields: frozenset[MetadataField],
         baseline_stream: StreamInfo,
     ) -> VerificationResult: ...
+
+
+@dataclass(frozen=True)
+class PreparedRead:
+    """A successful probe and its metadata decoder, valid for this scan item only."""
+
+    format_id: str
+    read: Callable[[], MediaReadResult]
+
+    @classmethod
+    def from_adapter(cls, adapter: MediaFormatAdapter, path: Path) -> PreparedRead:
+        """Keep the ordinary read contract for adapters already selected by a probe."""
+        return cls(adapter.format_id, lambda: adapter.read(path))
+
+
+@runtime_checkable
+class ScanReader(Protocol):
+    """Optional adapter or registry capability for reusing a probe's parsed container."""
+
+    def prepare_scan(self, path: Path) -> PreparedRead | None: ...
+
+
+type StreamProbe = Callable[[BinaryIO], PreparedRead | None]
+
+
+@runtime_checkable
+class StreamScanReader(Protocol):
+    """Opt into parsing the same open file from which the scanner captures its version."""
+
+    def scan_stream_reader(self, path: Path) -> StreamProbe | None: ...

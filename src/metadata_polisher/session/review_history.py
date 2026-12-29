@@ -64,7 +64,7 @@ def record_review_action(before: SessionState, groups: tuple[GroupState, ...], *
     entry = ReviewUndoEntry(tuple(changed))
     history = (*before.review_undo, entry)[-REVIEW_UNDO_LIMIT:]
 
-    return replace(before, groups=groups, revision=revision, review_undo=history)
+    return replace(before, groups=groups, revision=revision, review_undo=history, _scan_origin=before)
 
 
 def project_group_review_undo(
@@ -197,7 +197,7 @@ def undo_last_review_action(state: SessionState, rename_settings: RenameSettings
     action = next_review_undo_action(state)
 
     if not action.targets:
-        return replace(state, review_undo=action.history)
+        return replace(state, review_undo=action.history, _scan_origin=state)
 
     sources = review_sources_by_id(state)
     current = reviewed_files_by_id(state)
@@ -237,9 +237,9 @@ def undo_last_review_action(state: SessionState, rename_settings: RenameSettings
         rebuilt = rebuild_reviewed_files(state, group, reviewed_files, rename_settings, rename_decisions=renames)
         groups.append(replace(group, selected_metadata=None, reviewed_files=rebuilt, revision=group.revision + 1))
 
-    # Resolve reservations against the complete restored batch before the
-    # session checks every media path. No intermediate state is observable.
+    # Resolve reservations against the complete restored batch. Undo changes
+    # decisions only and must not re-read the scanned files.
     return replace(
         state, groups=checked_review_groups(state, tuple(groups)),
-        review_undo=action.history, revision=state.revision + 1,
+        review_undo=action.history, revision=state.revision + 1, _scan_origin=state,
     )

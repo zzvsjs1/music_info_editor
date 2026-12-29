@@ -75,28 +75,48 @@ def redact_sensitive_text(text: str) -> str:
     # The final formatter receives JSON after strings have been escaped. Treat a
     # complete document as structured data so a Cookie header inside a message
     # cannot consume its closing quote and the remaining safe trace fields.
-    for start_match in re.finditer(r"(?<!\S)[\[{]", text):
+    # A single scan failure can contain thousands of filenames with bracketed
+    # years, each of which parses as a JSON array. Consume adjacent documents
+    # in order instead of recursing on an ever shorter copy of the message.
+    parts: list[str] = []
+    offset = 0
+    for start_match in re.finditer(r"[\[{]", text):
         start = start_match.start()
-        prefix = text[:start]
+        if start < offset or (start > offset and not text[start - 1].isspace()):
+            continue
 
-        if _SENSITIVE_HEADER.search(prefix.rsplit("\n", 1)[-1]):
+        line_start = max(offset, text.rfind("\n", offset, start) + 1)
+        if _SENSITIVE_HEADER.search(text[line_start:start]):
             # A raw header may itself contain JSON. It remains one sensitive
             # header value rather than becoming a separate diagnostic document.
             continue
 
         try:
-            document, consumed = json.JSONDecoder().raw_decode(text[start:])
+            document, end = json.JSONDecoder().raw_decode(text, start)
         except json.JSONDecodeError:
             continue
 
+        if start > offset:
+            parts.append(_redact_plain_text(text[offset:start]))
+
         redacted_document = _redact_json_value(document)
-        encoded = (
-            text[start:start + consumed]
+        parts.append(
+            text[start:end]
             if redacted_document == document
             else json.dumps(redacted_document, ensure_ascii=False)
         )
-        return redact_sensitive_text(prefix) + encoded + redact_sensitive_text(text[start + consumed:])
+        offset = end
 
+    if not parts:
+        return _redact_plain_text(text)
+
+    if offset < len(text):
+        parts.append(_redact_plain_text(text[offset:]))
+
+    return "".join(parts)
+
+
+def _redact_plain_text(text: str) -> str:
     def replace_quoted(match: re.Match[str]) -> str:
         # Preserve the original string delimiters so structured trace messages
         # stay valid JSON after the formatter's final redaction pass.

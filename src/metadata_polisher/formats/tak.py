@@ -19,7 +19,7 @@ from metadata_polisher.domain.metadata import (
     metadata_value,
 )
 from metadata_polisher.formats.ape_policy import protected_ape_items
-from metadata_polisher.formats.base import MediaFormatError, TagReadResult, VerificationResult
+from metadata_polisher.formats.base import MediaFormatError, PreparedRead, TagReadResult, VerificationResult
 from metadata_polisher.formats.id3_policy import read_id3v1_tail
 
 
@@ -296,6 +296,10 @@ class TakAdapter:
         self._loader(path)
         return True
 
+    def prepare_scan(self, path: Path) -> PreparedRead:
+        audio = self._loader(path)
+        return PreparedRead(self.format_id, lambda: self._decode(audio))
+
     def read(self, path: Path) -> MediaReadResult:
         try:
             audio = self._loader(path)
@@ -307,6 +311,9 @@ class TakAdapter:
                 cause=error,
             ) from error
 
+        return self._decode(audio)
+
+    def _decode(self, audio: _TakFile) -> MediaReadResult:
         tags = cast(Mapping[str, object] | None, audio.tags)
         states: dict[MetadataField, FieldReadState] = {}
         issues: list[Issue] = []

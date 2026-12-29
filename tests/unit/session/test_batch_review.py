@@ -514,7 +514,7 @@ def test_single_edit_and_undo_do_not_prepare_reviews_for_unrelated_files(monkeyp
     assert tuple(reviews_by_id(undone)) == (target,)
 
 
-def test_edit_and_undo_validate_one_complete_snapshot_per_command(monkeypatch):
+def test_edit_and_undo_reuse_scanned_paths_without_skipping_a_fresh_validation(monkeypatch):
     from pathlib import Path
 
     from metadata_polisher.domain.media import UnsupportedMediaFile
@@ -533,14 +533,20 @@ def test_edit_and_undo_validate_one_complete_snapshot_per_command(monkeypatch):
     command = BatchReviewCommand(
         (files[0].file_id,), (MetadataField.TITLE,), state.revision, BatchReviewAction.SET_COMMON_VALUE, "Revised",
     )
-    expected = sorted([state.root, files[0].path, files[1].path, other.path])
     edited = apply_batch_review(state, command, RenameSettings()).state
-    assert sorted(checked) == expected
-    checked.clear()
+    assert final_title(edited, files[0].file_id) == "Revised"
+    assert not checked
+
     undone = undo_last_review_action(edited, RenameSettings())
-    assert sorted(checked) == expected
+    assert final_title(undone, files[0].file_id) == "Overture"
+    assert not checked
     assert undone.revision == state.revision + 2
     assert undone.groups[0].revision == state.groups[0].revision + 2
+
+    # An ordinary dataclass replacement must not inherit the internal path
+    # validation exemption, even when the caller reuses the same groups.
+    replace(undone, selection=None)
+    assert sorted(checked) == sorted([state.root, files[0].path, files[1].path, other.path])
 
 
 def test_aggregate_local_values_match_prepared_reviews_across_mixed_files():

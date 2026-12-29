@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QFont, QFontMetricsF
 from PySide6.QtQuick import QQuickItem, QQuickWindow
 from PySide6.QtTest import QTest
 
@@ -18,6 +19,7 @@ from metadata_polisher.execution.events import (
     ProviderStarted,
 )
 from metadata_polisher.session.state import OperationKind
+from tests.ui.rendering import wait_for_frame
 from tests.ui.test_quick_backend import backend as backend_fixture
 from tests.ui.test_quick_parity import parity_scene as scene_fixture
 from tests.ui.test_quick_window import click_item
@@ -359,8 +361,15 @@ def test_long_progress_filename_keeps_cancellation_visible(scene, qtbot):
     )
     interface.bridge.operation_event.emit(OperationProgress("APPLY-overflow", "verifying", 1, 20))
     window = root.findChild(QQuickWindow, "operationProgressWindow")
-    window.resize(460, 300)
-    qtbot.wait(80)
+    window.setProperty("font", QFont("Segoe UI", 14))
+    qtbot.waitUntil(window.isExposed)
+    wait_for_frame(window)
+    window.resize(window.minimumSize())
+    wait_for_frame(window)
+    log = window.findChild(QQuickItem, "progressLog")
+    scroll = window.findChild(QQuickItem, "progressDetailsScroll")
+    line_height = QFontMetricsF(log.property("font")).height()
+    assert scroll.height() >= line_height + log.property("topPadding") + log.property("bottomPadding")
     button = window.findChild(QQuickItem, "progressCancelButton")
     bottom = button.mapToScene(QPointF(0, button.height())).y()
     assert bottom <= window.height(), (bottom, window.height())

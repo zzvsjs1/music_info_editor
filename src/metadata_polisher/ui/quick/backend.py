@@ -5,10 +5,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QGuiApplication
 
 from metadata_polisher.application.changes import ChangeIssueCode, ChangeIssueSeverity, FileChangeSet
-from metadata_polisher.application.scanning import ScanLibraryResult, ScanLibraryService
+from metadata_polisher.application.scanning import ScanLibraryService, ScanLibraryStage
 from metadata_polisher.domain.metadata import FieldReadState, MetadataField, Position
 from metadata_polisher.domain.review import FieldDecisionKind, FieldReviewState, FieldValue
 from metadata_polisher.execution.cancellation import CancellationToken
@@ -51,10 +52,11 @@ from metadata_polisher.session.state import (
     GroupState,
     OperationKind,
     ResultApplicationStatus,
+    ScanResultEnvelope,
     SessionState,
     StateApplicationResult,
     UnsupportedSelection,
-    apply_scan_library_result,
+    apply_scan_result,
     begin_operation,
     finish_operation,
     set_selection,
@@ -69,7 +71,7 @@ from metadata_polisher.ui.models.group_model import (
 )
 from metadata_polisher.ui.pending_work import pending_work_summary
 from metadata_polisher.ui.qt_bridge import QtOperationBridge
-from metadata_polisher.ui.quick.diagnostics import QuickDiagnostics
+from metadata_polisher.ui.quick.diagnostics import QuickDiagnostics, ScanDetails
 from metadata_polisher.ui.quick.models import QuickTableModel
 from metadata_polisher.ui.quick.preferences import QuickLayout
 
@@ -115,6 +117,7 @@ class QuickBackend(QObject):
     changed = Signal()
     scopeFileIdsChanged = Signal()
     statusChanged = Signal()
+    scanDetailsChanged = Signal()
     progressChanged = Signal()
     cancellation_requested = Signal(str)
     controller_failed = Signal(str, object)
@@ -145,7 +148,6 @@ class QuickBackend(QObject):
         self._ids = ThreadSafeOperationIds()
         self._handle: OperationHandle[object] | None = None
         self._reducers: dict[str, Callable[[SessionState, object], SessionState | StateApplicationResult]] = {}
-        self._operation_kinds: dict[str, OperationKind] = {}
         self._reduced: set[str] = set()
         self._closed = False
         self._cancelling = False
@@ -155,6 +157,10 @@ class QuickBackend(QObject):
         self._confirmation_title = ""
         self._confirmation_text = ""
         self._progress_visible = False
+        self._scan_updates = QTimer(self)
+        self._scan_updates.setInterval(33)
+        self._scan_updates.setSingleShot(True)
+        self._scan_updates.timeout.connect(self.progressChanged)
         self._progress_kind = OperationKind.SCAN
         self._progress_log: list[str] = []
         self._progress_stage = "Idle"
@@ -186,6 +192,7 @@ class QuickBackend(QObject):
         self.bridge.cancelled.connect(self._on_cancelled)
         self.bridge.failed.connect(self._on_failed)
         self._diagnostics = QuickDiagnostics(self)
+        self._scan_details = ScanDetails()
         self._layout = QuickLayout(self)
         # Keep the last published scope until _refresh_review can notify QML
         # when a successful scan clears the open review's previous targets.
@@ -414,6 +421,9 @@ class QuickBackend(QObject):
         return f"{row + 1} of {len(group.group.files)}" if group is not None and row >= 0 else ""
 
     def _review_message(self) -> str:
+        if self._scan_details.failure and self._status == self._scan_details.failure:
+            return "Scan failed"
+
         # The scan section already shows its summary. Keep any accompanying
         # warning visible, for example when remembering the folder failed.
         first, _separator, remainder = self._status.partition("\n")
@@ -499,19 +509,6 @@ class QuickBackend(QObject):
             f"in {albums} {'album' if albums == 1 else 'albums'}"
         )
         return summary + (f" · {warnings} {'warning' if warnings == 1 else 'warnings'}" if warnings else "")
-
-    def _scan_details(self) -> str:
-        lines = [
-            text
-            for issue in self.session_state.scan_issues
-            for text in (issue.message, issue.technical_detail)
-            if text
-        ]
-
-        if self.session_state.unsupported_files:
-            lines.extend(("Unsupported files:", *(str(file.path) for file in self.session_state.unsupported_files)))
-
-        return redact_sensitive_text("\n".join(lines))
 
     def included_batch(self) -> BatchPreview:
         # Both windows read these counters. A session refresh or an inclusion
@@ -778,8 +775,10 @@ class QuickBackend(QObject):
     changesToApplySummary = Property(str, _changes_to_apply_summary, notify=changed)
     hasChangesToApply = Property(bool, lambda self: self.included_batch().summary.write_file_count > 0, notify=changed)
     scanSummary = Property(str, _scan_summary, notify=changed)
-    scanHasWarnings = Property(bool, lambda self: self._scan_warning_count() > 0, notify=changed)
-    scanDetails = Property(str, _scan_details, notify=changed)
+    scanHasWarnings = Property(bool, lambda self: self._scan_warning_count() > 0, notify=scanDetailsChanged)
+    scanDetails = Property(str, lambda self: self._scan_details.text, notify=scanDetailsChanged)
+    scanPreview = Property(str, lambda self: self._scan_details.preview, notify=scanDetailsChanged)
+    scanPreviewTruncated = Property(bool, lambda self: self._scan_details.truncated, notify=scanDetailsChanged)
     rootPath = Property(
         str, lambda self: str(self.session_state.root or self.app_settings.general.last_root_folder), notify=changed
     )
@@ -849,11 +848,26 @@ class QuickBackend(QObject):
     progressLog = Property(str, lambda self: "\n".join(self._progress_log), notify=progressChanged)
     progressStage = Property(str, lambda self: self._progress_stage, notify=progressChanged)
     progressFailed = Property(bool, lambda self: self._progress_failed, notify=progressChanged)
-    progressCount = Property(
-        str,
-        lambda self: f"{self._progress_current} / {self._progress_total} in this stage" if self._progress_total else "",
-        notify=progressChanged,
-    )
+
+    @Property(int, notify=progressChanged)
+    def progressPercent(self) -> int:
+        # Truncating a floating-point fraction can display 29 / 100 as 28%.
+        if self._progress < 0 or not self._progress_total:
+            return -1
+
+        return 100 * self._progress_current // self._progress_total
+
+    @Property(str, notify=progressChanged)
+    def progressCount(self) -> str:
+        if not self._progress_total:
+            return ""
+
+        unit = "in this stage"
+        if self._progress_kind is OperationKind.SCAN:
+            unit = "file" if self._progress_total == 1 else "files"
+
+        return f"{self._progress_current} / {self._progress_total} {unit}"
+
     progressContext = Property(
         str,
         lambda self: " · ".join(filter(None, (self._progress_provider, self._progress_item))),
@@ -886,12 +900,39 @@ class QuickBackend(QObject):
         self._diagnostics.copy()
 
     @Slot()
+    def copyScanDetails(self) -> None:
+        QGuiApplication.clipboard().setText(self._scan_details.text)
+
+    @Slot()
     def openLogs(self) -> None:
         self._diagnostics.open_logs()
+
+    def _refresh_scan_details(self) -> None:
+        # These immutable tuples survive navigation and edits. A replacement
+        # scan can have the same counts but completely different diagnostics.
+        state = self.session_state
+        if self._progress_failed and self._progress_kind is OperationKind.SCAN:
+            # The retained library's warnings belong to the previous scan.
+            if self._scan_details.failure:
+                return
+
+            self._scan_details = ScanDetails(failure=self._status)
+        elif (
+            self._scan_details.failure
+            or self._scan_details.issues is not state.scan_issues
+            or self._scan_details.unsupported is not state.unsupported_files
+        ):
+            self._scan_details = ScanDetails(state.scan_issues, state.unsupported_files)
+        else:
+            return
+
+        self.scanDetailsChanged.emit()
 
     def _refresh(self) -> None:
         self._batch = None
         self._undo_available = None
+        self._refresh_scan_details()
+
         group = self._group()
         visible = {source.file_id for source in group.group.files} if group is not None else set()
         self._selected = tuple(file_id for file_id in self._selected if file_id in visible)
@@ -1516,10 +1557,10 @@ class QuickBackend(QObject):
         scanner = self._scanner
         operation_id = self._ids.next_id("SCAN")
 
-        def work(token: CancellationToken, events: OperationEventSink) -> ScanLibraryResult:
+        def work(token: CancellationToken, events: OperationEventSink) -> ScanResultEnvelope:
             # This closure captures immutable lineage; it never reads a QObject
             # or the live session from the worker thread.
-            return scanner.scan_library(
+            result = scanner.scan_library(
                 operation_id=operation_id,
                 base_session_revision=snapshot.revision,
                 base_library_revision=snapshot.library_revision,
@@ -1527,13 +1568,21 @@ class QuickBackend(QObject):
                 cancellation=token,
                 events=events,
             )
+            # Resolving every file against the library root may involve slow
+            # storage. Leave only the lineage check and publication to Qt.
+            token.raise_if_cancelled()
+            events.emit(OperationStageChanged(operation_id, ScanLibraryStage.CHECKING_PATHS))
+            envelope = ScanResultEnvelope.from_scan_library_result(result, complete_for=snapshot, cancellation=token)
+            token.raise_if_cancelled()
+            events.emit(OperationStageChanged(operation_id, ScanLibraryStage.UPDATING_LIBRARY))
+            return envelope
 
         return self.submit_operation(
             operation_id,
             OperationKind.SCAN,
             (),
             work,
-            lambda state, result: apply_scan_library_result(state, cast(ScanLibraryResult, result)),
+            lambda state, result: apply_scan_result(state, cast(ScanResultEnvelope, result)),
         )
 
     def submit_operation[T](
@@ -1554,9 +1603,9 @@ class QuickBackend(QObject):
             return False
 
         self._reducers[operation_id] = reducer
-        self._operation_kinds[operation_id] = kind
         self._progress_kind = kind
-        self._progress_visible = True
+        self._scan_updates.stop()
+        self._progress_visible = kind is not OperationKind.SCAN
         self._progress_log = []
         self._progress_stage = "Starting…"
         self._progress_failed = False
@@ -1589,17 +1638,60 @@ class QuickBackend(QObject):
         lines = redact_sensitive_text(message).splitlines()
         self._progress_log = (self._progress_log + lines)[-_PROGRESS_LOG_LIMIT:]
 
+    def _scan_progress(self, event: OperationStageChanged | OperationProgress) -> None:
+        if self._cancelling:
+            return
+
+        # The scanner reports its first count only after directory traversal
+        # and sorting. Until then the number of files is unknown.
+        finding_files = isinstance(event, OperationStageChanged) and event.stage == ScanLibraryStage.SCANNING_FILES
+        stage = "Finding files" if finding_files else event.stage.replace("_", " ").capitalize()
+        stage_changed = stage != self._progress_stage
+        if stage_changed:
+            self._progress_stage = stage
+            self._status = stage
+            self._append_progress_log(stage)
+            self.statusChanged.emit()
+
+        # Keep the last file count for context. The grouping counter and the
+        # path checks do not measure the fraction of the whole job completed.
+        if isinstance(event, OperationProgress) and event.stage == ScanLibraryStage.SCANNING_FILES:
+            total_changed = event.total != self._progress_total
+            self._progress_current = event.current
+            self._progress_total = event.total
+            self._progress = event.current / event.total if event.total else -1.0
+            if not (stage_changed or total_changed or event.current == event.total):
+                # Publish the latest count even when the next file blocks on
+                # I/O. Restarting the timer per file would starve fast scans.
+                if not self._scan_updates.isActive():
+                    self._scan_updates.start()
+                return
+        else:
+            if not stage_changed:
+                return
+
+            self._progress = -1.0
+
+        self._scan_updates.stop()
+        self.progressChanged.emit()
+
     @Slot(object)
     def _on_event(self, event: object) -> None:
         if not self._matches(getattr(event, "operation_id", "")):
             return
 
-        message = redact_sensitive_text(
-            " · ".join(
-                str(getattr(event, name))
-                for name in ("stage", "file_id", "engine_id", "message", "status")
-                if getattr(event, name, None) is not None
-            )
+        if (
+            self._progress_kind is OperationKind.SCAN
+            and isinstance(event, (OperationStageChanged, OperationProgress))
+            and event.stage in ScanLibraryStage
+        ):
+            self._scan_progress(event)
+            return
+
+        message = " · ".join(
+            str(getattr(event, name))
+            for name in ("stage", "file_id", "engine_id", "message", "status")
+            if getattr(event, name, None) is not None
         )
         if message:
             self._append_progress_log(message)
@@ -1635,11 +1727,16 @@ class QuickBackend(QObject):
 
         self.progressChanged.emit()
 
-    def _finish(self, operation_id: str, message: str, *, stage: str = "Completed", failed: bool = False) -> None:
-        matches = self._matches(operation_id)
+    def _finish(
+        self, operation_id: str, message: str, *, matched: bool, stage: str = "Completed", failed: bool = False,
+        scan_accepted: bool = False,
+    ) -> None:
+        # A successful scan has already cleared its operation atomically.
+        # Attribute the notification using the match captured before reduction.
         self.session_state = finish_operation(self.session_state, operation_id)
 
-        if matches:
+        if matched:
+            self._scan_updates.stop()
             self._handle = None
             self._cancelling = False
             self._status = redact_sensitive_text(message)
@@ -1653,6 +1750,9 @@ class QuickBackend(QObject):
             # does not discard receipts or bypass scoped rescan handling.
             if self._progress_kind is OperationKind.APPLY:
                 self._progress_visible = False
+            elif self._progress_kind is OperationKind.SCAN:
+                self._reducers.pop(operation_id, None)
+                self._progress_visible = not scan_accepted
 
         self._refresh()
 
@@ -1664,8 +1764,13 @@ class QuickBackend(QObject):
         # reconcile it; its immutable reducer decides which lineage is stale.
         reducer = self._reducers.pop(operation_id)
         self._reduced.add(operation_id)
-        kind = self._operation_kinds.pop(operation_id)
         matched = self._matches(operation_id)
+        if matched and self._progress_kind is OperationKind.SCAN and self._cancelling:
+            # A scan can finish between the last worker check and delivery of
+            # this queued signal. It has no writes that require reconciliation.
+            self._on_cancelled(operation_id)
+            return
+
         try:
             if getattr(result, "operation_id", operation_id) != operation_id:
                 raise ValueError("The result belongs to a different operation.")
@@ -1674,49 +1779,44 @@ class QuickBackend(QObject):
         except Exception as error:
             self._finish(
                 operation_id, f"Could not load the results into the current review. {error}",
-                stage="Could not load results", failed=True,
+                matched=matched, stage="Could not load results", failed=True,
             )
             self.controller_failed.emit(operation_id, error)
             return
 
         message = "Completed."
         accepted = not isinstance(reduced, StateApplicationResult) or reduced.status is ResultApplicationStatus.APPLIED
-        if isinstance(result, ScanLibraryResult) and accepted:
+        if isinstance(result, ScanResultEnvelope) and accepted:
             self._reset_library_selection()
             message = self._scan_summary()
             settings_warning = cast("QuickLibrary", self._facade("library")).remember_root(result.root)
             if settings_warning:
                 message += "\n" + settings_warning
-            if self.session_state.unsupported_files:
-                message += "\nUnsupported files:\n" + "\n".join(
-                    str(file.path) for file in self.session_state.unsupported_files
-                )
-            if self.session_state.scan_issues:
-                message += "\n" + "\n".join(issue.message for issue in self.session_state.scan_issues)
-        elif isinstance(result, ScanLibraryResult):
+        elif isinstance(result, ScanResultEnvelope):
             message = "These scan results are outdated. Scan the folder again to refresh the library."
+            self._finish(operation_id, message, matched=matched, stage="Scan results discarded")
+            return
 
-        if matched and kind is OperationKind.SCAN and accepted:
-            self._progress_visible = False
-        self._finish(operation_id, message)
+        self._finish(operation_id, message, matched=matched, scan_accepted=accepted)
 
     @Slot(str)
     def _on_cancelled(self, operation_id: str) -> None:
         if self._matches(operation_id):
-            self._finish(operation_id, "Operation cancelled.", stage="Cancelled")
+            self._finish(operation_id, "Operation cancelled.", matched=True, stage="Cancelled")
 
     @Slot(str, object)
     def _on_failed(self, operation_id: str, error: object) -> None:
         if self._matches(operation_id):
             self._finish(
                 operation_id, f"{self.progressTitle} failed. {error}",
-                stage="Failed", failed=True,
+                matched=True, stage="Failed", failed=True,
             )
 
     @Slot()
     def cancelScan(self) -> None:
         if self._handle is not None and not self._cancelling:
             self._handle.cancel()
+            self._scan_updates.stop()
             self._cancelling = True
             self._status = "Cancelling operation…"
             self.cancellation_requested.emit(self._handle.operation_id)
@@ -1725,7 +1825,7 @@ class QuickBackend(QObject):
     @Slot()
     def showProgress(self) -> None:
         self._progress_visible = True
-        self.changed.emit()
+        self.progressChanged.emit()
 
     @Slot()
     def hideProgress(self) -> None:
@@ -1733,7 +1833,7 @@ class QuickBackend(QObject):
             self.cancelScan()
         else:
             self._progress_visible = False
-            self.changed.emit()
+            self.progressChanged.emit()
 
     def shutdown(self) -> None:
         """Keep the bridge alive until cooperative worker cancellation has joined."""

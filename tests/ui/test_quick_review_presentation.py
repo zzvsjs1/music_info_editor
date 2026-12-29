@@ -198,6 +198,22 @@ def test_scan_warning_summary_keeps_full_details(presentation_backend):
     assert "Parser context" in backend.scanDetails
 
 
+def test_full_scan_details_handle_many_filenames_with_bracketed_years(presentation_backend):
+    # Bracketed years also parse as JSON arrays. The redactor must not
+    # recurse across a whole library while looking for structured secrets.
+    warnings = tuple(
+        Issue(MediaErrorCode.TAG_READ_FAILED, f"Album [2026] / Track {n}.flac", "password=private")
+        for n in range(1200)
+    )
+    backend = presentation_backend
+    backend.set_state(replace(backend.session_state, scan_issues=warnings))
+    assert "Track 1199.flac" not in backend.scanPreview
+
+    details = backend.scanDetails
+    assert "Track 1199.flac" in details and details.count("[2026]") == len(warnings)
+    assert "private" not in details and details.count("[REDACTED]") == len(warnings)
+
+
 def test_apply_summary_never_claims_unreviewed_or_stale_inclusion_is_ready(presentation_backend):
     backend = presentation_backend
     backend.selectFile("first", False)

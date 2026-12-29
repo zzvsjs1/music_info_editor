@@ -78,6 +78,21 @@ def test_quoted_json_credentials_are_redacted_without_destroying_safe_json_field
     assert redact_sensitive_text(redacted) == redacted
 
 
+def test_scan_error_with_many_bracketed_years_keeps_independent_json_and_header_boundaries():
+    files = "Album [2026] / track.flac\n" * 1200
+    context = '{"note": "keep", "token": "hidden"}{"password": "also hidden"}\n'
+    header = 'Cookie: {"session": "private"}\n'
+    message = files + context + header + "Reached the last file"
+
+    redacted = redact_sensitive_text(message)
+
+    assert redacted == (
+        files + '{"note": "keep", "token": "[REDACTED]"}{"password": "[REDACTED]"}\n'
+        "Cookie: [REDACTED]\nReached the last file"
+    )
+    assert redact_sensitive_text(redacted) == redacted
+
+
 def test_url_secret_assignments_are_redacted_while_safe_query_values_remain_visible():
     text = "Lookup failed for https://catalogue.example/search?token=secret-token&password=secret-password&page=2"
 

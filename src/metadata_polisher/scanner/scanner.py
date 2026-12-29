@@ -1,16 +1,27 @@
 """Recursive local-media discovery with per-file failure isolation."""
 
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from stat import S_ISREG
 from typing import Protocol
 
 from metadata_polisher.domain.errors import Issue, MediaErrorCode
-from metadata_polisher.domain.media import LocalMediaFile, UnsupportedMediaFile
+from metadata_polisher.domain.media import FileVersion, LocalMediaFile, MediaReadResult, UnsupportedMediaFile
 from metadata_polisher.execution.cancellation import CancellationToken, NeverCancelledToken
-from metadata_polisher.formats.base import MediaFormatAdapter, MediaFormatError
-from metadata_polisher.infrastructure.filesystem import RECOVERY_DIRECTORY_PREFIX, read_file_version
+from metadata_polisher.formats.base import (
+    MediaFormatAdapter,
+    MediaFormatError,
+    PreparedRead,
+    ScanReader,
+    StreamScanReader,
+)
+from metadata_polisher.infrastructure.filesystem import (
+    RECOVERY_DIRECTORY_PREFIX,
+    read_descriptor_version,
+    read_file_version,
+)
 from metadata_polisher.rename.windows import is_staging_filename
 from metadata_polisher.scanner.filename_hints import extract_filename_hints
 
@@ -79,6 +90,46 @@ def _unexpected_read_issue(path: Path, error: Exception) -> Issue:
         message=f"Could not read metadata from {path}.",
         technical_detail=f"{type(error).__name__}: {error}",
     )
+
+
+def _read_metadata(
+    registry: FormatRegistry, path: Path, extension: str,
+) -> tuple[str, MediaReadResult, FileVersion] | Issue:
+    # Keep the parsed container (including artwork) local to this call so it
+    # can be released before the next file is opened, even on a failed read.
+    reader = registry.scan_stream_reader(path) if isinstance(registry, StreamScanReader) else None
+    with path.open("rb") if reader is not None else nullcontext() as stream:
+        def version() -> FileVersion:
+            # The open descriptor detects in-place edits but cannot tell whether
+            # the path was redirected. Apply reopens the path before any write or rename.
+            return read_descriptor_version(stream.fileno()) if stream is not None else read_file_version(path)
+
+        initial_version = version()
+        try:
+            if reader is not None:
+                assert stream is not None
+                prepared = reader(stream)
+            elif isinstance(registry, ScanReader):
+                prepared = registry.prepare_scan(path)
+            else:
+                adapter = registry.detect(path)
+                prepared = PreparedRead.from_adapter(adapter, path) if adapter is not None else None
+        except Exception as error:
+            return _probe_issue(path, extension, error)
+
+        if prepared is None:
+            return _probe_issue(path, extension)
+
+        # A recognised container with damaged tags is a read failure. Do not
+        # retry it as another format or discard the adapter's specific issue.
+        result = prepared.read()
+        if version() != initial_version:
+            return Issue(
+                code=MediaErrorCode.SOURCE_CHANGED,
+                message=f"The file changed during scanning. Scan it again before reviewing: {path}.",
+            )
+
+        return prepared.format_id, result, initial_version
 
 
 def scan_media(
@@ -166,27 +217,12 @@ def scan_media(
             # an extension without requiring a second scanner policy change.
             if extension in supported_extensions:
                 try:
-                    file_version = read_file_version(path)
-                except OSError as error:
-                    issues.append(_unexpected_read_issue(path, error))
-                    continue
+                    result = _read_metadata(registry, path, extension)
+                    if isinstance(result, Issue):
+                        issues.append(result)
+                        continue
 
-                try:
-                    adapter = registry.detect(path)
-                except Exception as error:
-                    issues.append(_probe_issue(path, extension, error))
-                    continue
-
-                if adapter is None:
-                    issues.append(_probe_issue(path, extension))
-                    continue
-
-                # Probe success identifies a supported container, but metadata
-                # reading can still fail independently. Isolate each failure so
-                # one damaged file does not discard the rest of the scan.
-                try:
-                    read_result = adapter.read(path)
-                    current_version = read_file_version(path)
+                    format_id, read_result, file_version = result
                 except MediaFormatError as error:
                     issues.append(_contextualise_issue(error.issue, path))
                     continue
@@ -194,21 +230,10 @@ def scan_media(
                     issues.append(_unexpected_read_issue(path, error))
                     continue
 
-                if current_version != file_version:
-                    # The metadata and source identity must describe the same
-                    # file version, otherwise Apply would start with stale evidence.
-                    issues.append(
-                        Issue(
-                            code=MediaErrorCode.SOURCE_CHANGED,
-                            message=f"The file changed during scanning. Scan it again before reviewing: {path}.",
-                        )
-                    )
-                    continue
-
                 supported_files.append(
                     LocalMediaFile(
                         path=path,
-                        format_id=adapter.format_id,
+                        format_id=format_id,
                         read_result=read_result,
                         filename_hints=extract_filename_hints(path),
                         file_version=file_version,

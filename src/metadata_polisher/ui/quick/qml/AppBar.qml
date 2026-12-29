@@ -11,13 +11,24 @@ Control {
     property alias actions: commands.data
     property bool editable: false
     property bool pathEnabled: true
+    property int captionInset: 0
     signal accepted()
 
     AppTheme { id: theme; target: bar }
     verticalPadding: 8
     horizontalPadding: 16
+    rightPadding: horizontalPadding + captionInset
     implicitHeight: Math.max(52, implicitContentHeight + verticalPadding * 2)
     background: Rectangle { color: theme.bar }
+
+    function isCaptionAt(x: real, y: real): bool {
+        if (!bar.contains(bar.mapFromItem(null, x, y)))
+            return false;
+        if ((editable || field.text.length) && field.contains(field.mapFromItem(null, x, y)))
+            return false;
+        const point = commands.mapFromItem(null, x, y);
+        return !commands.childAt(point.x, point.y);
+    }
 
     contentItem: RowLayout {
         spacing: 8
@@ -28,13 +39,16 @@ Control {
             Accessible.ignored: true
         }
         Label {
+            id: brand
+            visible: !bar.captionInset || bar.availableWidth >= implicitWidth + commands.implicitWidth + 280
             text: "Metadata Polisher"
             font.pixelSize: Math.max(14, bar.font.pixelSize + 1)
             font.weight: Font.DemiBold
             color: theme.ink
         }
         Rectangle {
-            Layout.leftMargin: 9
+            // Retain a drag target beside the logo when the title collapses.
+            Layout.leftMargin: brand.visible ? 9 : 42
             Layout.preferredWidth: 1
             Layout.preferredHeight: 18
             color: theme.divider
@@ -53,7 +67,9 @@ Control {
             hoverEnabled: true
             selectByMouse: true
             clip: true
-            color: activeFocus ? theme.ink : theme.secondary
+            // The editor scrolls to the caret. When idle show both the root
+            // and the final folder, even if the full path does not fit.
+            color: activeFocus ? theme.ink : "transparent"
             selectionColor: theme.accent
             selectedTextColor: theme.accentText
             Accessible.name: bar.editable ? "Music folder" : "Loaded library"
@@ -61,9 +77,9 @@ Control {
             ToolTip.visible: hovered && text.length > 0
             ToolTip.text: text
             background: Rectangle {
-                visible: bar.editable && (field.activeFocus || field.hovered || !field.text.length)
+                visible: bar.editable && (bar.captionInset > 0 || field.activeFocus || field.hovered || !field.text.length)
                 radius: 6
-                color: theme.base
+                color: field.activeFocus || field.hovered ? theme.base : theme.surface
                 border.color: field.activeFocus ? theme.accent : theme.ink
                 border.width: field.activeFocus ? 2 : theme.highContrast ? 1 : 0
             }
@@ -78,11 +94,13 @@ Control {
                 anchors.fill: parent
                 anchors.leftMargin: field.leftPadding
                 anchors.rightMargin: field.rightPadding
-                visible: !field.text.length && !field.preeditText.length && bar.editable
-                text: "Choose a music library folder"
+                visible: !field.preeditText.length && (field.text.length ? !field.activeFocus : bar.editable)
+                text: field.text || "Choose a music library folder"
+                textFormat: Text.PlainText
+                Accessible.ignored: true
                 color: theme.secondary
                 verticalAlignment: Text.AlignVCenter
-                elide: Text.ElideRight
+                elide: field.text.length ? Text.ElideMiddle : Text.ElideRight
             }
         }
         RowLayout {

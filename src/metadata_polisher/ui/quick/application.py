@@ -32,8 +32,14 @@ def create_quick_engine(backend: QuickBackend, *, warnings: list[str] | None = N
 
     engine.setInitialProperties({"backend": backend})
     engine.load(QUrl.fromLocalFile(str(_QML_DIR / "Main.qml")))
-    if not engine.rootObjects() or not isinstance(engine.rootObjects()[0], QQuickWindow):
+    root = next(iter(engine.rootObjects()), None)
+    if not isinstance(root, QQuickWindow):
         raise RuntimeError("The Qt Quick interface could not load.\n" + "\n".join(captured))
+
+    if QGuiApplication.platformName() == "windows":
+        from metadata_polisher.ui.quick.windows_caption import install_caption_filter
+
+        install_caption_filter(root)
 
     return engine
 

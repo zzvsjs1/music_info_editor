@@ -1,23 +1,26 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Templates as T
 import QtQuick.Window
 
-ApplicationWindow {
+AppWindow {
     id: progressWindow
     required property QtObject backend
     property bool wasBusy: false
-    property bool wasFailed: false
+    property bool wasProgressVisible: false
     property double startedAt: 0
     property int elapsedSeconds: 0
     objectName: "operationProgressWindow"
     title: backend.progressTitle
-    width: Math.min(650, Screen.desktopAvailableWidth - 32)
-    height: Math.min(330, Screen.desktopAvailableHeight - 64)
+    width: Math.min(540, Screen.desktopAvailableWidth - 32)
+    height: Math.min(Math.max(280, minimumHeight), Screen.desktopAvailableHeight - 64)
     minimumWidth: 460
-    minimumHeight: 300
+    minimumHeight: Math.max(250, Math.ceil(topPadding + panel.implicitHeight + 2 * panel.anchors.margins))
     modality: Qt.NonModal
     visible: backend.progressVisible
+    color: theme.base
+    AppTheme { id: theme; target: progressWindow }
 
     UiMetrics {
         id: metrics
@@ -45,20 +48,26 @@ ApplicationWindow {
             if (backend.busy && !progressWindow.wasBusy) {
                 progressWindow.startedAt = Date.now();
                 progressWindow.elapsedSeconds = 0;
-                detailsButton.checked = false;
                 detailsScroll.followTail = true;
                 detailsScroll.readPosition = 0;
             }
 
-            if (backend.progressFailed && !progressWindow.wasFailed) {
-                // A concise stage keeps the controls reachable. Present the
-                // copyable diagnostic document immediately when work fails.
-                detailsButton.checked = true;
+            if (backend.progressVisible) {
+                // Only defer live updates. Opening the window, starting a new
+                // operation and displaying a terminal result need fresh text now.
+                if (backend.busy && progressWindow.wasBusy && progressWindow.wasProgressVisible) {
+                    Qt.callLater(detailsScroll.updateLog);
+                } else {
+                    detailsScroll.updateLog();
+                }
+
+                if (!backend.busy && progressWindow.wasBusy && progressWindow.visibility === Window.Minimized) {
+                    progressWindow.showNormal();
+                }
             }
 
-            detailsScroll.updateLog();
             progressWindow.wasBusy = backend.busy;
-            progressWindow.wasFailed = backend.progressFailed;
+            progressWindow.wasProgressVisible = backend.progressVisible;
         }
     }
 
@@ -76,15 +85,18 @@ ApplicationWindow {
     }
 
     ColumnLayout {
+        id: panel
         anchors.fill: parent
-        anchors.margins: metrics.windowMargin
-        spacing: metrics.spacing
+        anchors.margins: 16
+        spacing: metrics.controlSpacing
         Label {
             objectName: "progressStage"
             Layout.fillWidth: true
-            text: backend.progressStage
+            text: backend.cancelling ? "Cancelling…" : backend.progressStage
             textFormat: Text.PlainText
-            font.bold: true
+            color: theme.ink
+            font.weight: Font.DemiBold
+            font.pixelSize: progressWindow.font.pixelSize + 2
             elide: Text.ElideRight
         }
 
@@ -93,6 +105,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             text: backend.progressContext
             textFormat: Text.PlainText
+            color: theme.secondary
             // The tooltip retains the complete context. Keep the current item
             // to one line so a long filename cannot push Cancel out of view.
             elide: Text.ElideMiddle
@@ -104,9 +117,11 @@ ApplicationWindow {
             visible: text.length > 0
         }
 
-        ProgressBar {
+        AppProgressBar {
+            objectName: "detailsProgress"
             Layout.fillWidth: true
-            visible: backend.busy
+            Accessible.name: backend.progressStage
+            visible: backend.busy && backend.progressVisible && progressWindow.visibility !== Window.Minimized
             indeterminate: backend.busy && backend.progress < 0
             value: Math.max(0, backend.progress)
         }
@@ -116,18 +131,15 @@ ApplicationWindow {
             Label {
                 objectName: "progressCount"
                 text: backend.progressCount
+                color: theme.secondary
                 visible: text.length > 0
             }
             Item { Layout.fillWidth: true }
             Label {
+                color: theme.secondary
                 text: "Elapsed " + Math.floor(progressWindow.elapsedSeconds / 60) + ":"
                       + String(progressWindow.elapsedSeconds % 60).padStart(2, "0")
             }
-        }
-        ActionButton {
-            id: detailsButton
-            text: checked ? "Hide details" : "Show details"
-            checkable: true
         }
         AppScrollView {
             id: detailsScroll
@@ -137,10 +149,19 @@ ApplicationWindow {
             property real readPosition: 0
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: detailsButton.checked
+            // Reserve two readable lines even when the context and the
+            // Windows caption are both present at a large system font.
+            Layout.preferredHeight: 2 * Math.ceil(logMetrics.height) + progressLog.topPadding + progressLog.bottomPadding
             clip: true
             contentWidth: availableWidth
-            Component.onCompleted: updateLog()
+            FontMetrics {
+                id: logMetrics
+                font: progressLog.font
+            }
+            background: Rectangle {
+                color: theme.surface
+                radius: 6
+            }
 
             function settleLogScroll() {
                 const view = contentItem;
@@ -150,7 +171,14 @@ ApplicationWindow {
             }
 
             function updateLog() {
-                if (progressLog.text === backend.progressLog) {
+                // A queued refresh can outlive the visible operation. Always
+                // read the current document rather than capturing an event.
+                if (!backend.progressVisible) {
+                    return;
+                }
+
+                const latest = backend.progressLog;
+                if (progressLog.text === latest) {
                     return;
                 }
 
@@ -158,7 +186,7 @@ ApplicationWindow {
                 // Capture the user's reading position before publishing text,
                 // then restore it once Qt has measured the updated document.
                 updatingLog = true;
-                progressLog.text = backend.progressLog;
+                progressLog.text = latest;
                 Qt.callLater(settleLogScroll);
             }
 
@@ -171,6 +199,12 @@ ApplicationWindow {
             Connections {
                 target: detailsScroll.contentItem
 
+                function onHeightChanged() {
+                    // Opening details or switching to a terminal stage also
+                    // resizes the viewport after the text has been measured.
+                    Qt.callLater(detailsScroll.settleLogScroll);
+                }
+
                 function onContentYChanged() {
                     if (!detailsScroll.updatingLog) {
                         const view = detailsScroll.contentItem;
@@ -181,26 +215,37 @@ ApplicationWindow {
                 }
             }
 
-            TextArea {
-                id: progressLog
-                objectName: "progressLog"
-                readOnly: true
-                selectByMouse: true
-                wrapMode: TextEdit.WrapAnywhere
-                textFormat: TextEdit.PlainText
-                Accessible.name: "Operation details"
+            // Keep scrolling under the view's control. A TextArea attached
+            // directly to a Flickable scrolls back to its cursor on resize.
+            Item {
+                width: detailsScroll.availableWidth
+                implicitHeight: progressLog.contentHeight + progressLog.topPadding + progressLog.bottomPadding
+                T.TextArea {
+                    id: progressLog
+                    objectName: "progressLog"
+                    anchors.fill: parent
+                    color: theme.ink
+                    selectionColor: theme.accent
+                    selectedTextColor: theme.accentText
+                    padding: 10
+                    rightPadding: 18
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: TextEdit.WrapAnywhere
+                    textFormat: TextEdit.PlainText
+                    Accessible.name: "Operation details"
+                }
             }
-        }
-        Item {
-            Layout.fillHeight: true
-            visible: !detailsButton.checked
         }
         RowLayout {
             Layout.fillWidth: true
             ActionButton {
+                objectName: "progressCopyButton"
                 text: "Copy details"
+                flat: true
                 enabled: progressLog.text.length > 0
                 onClicked: {
+                    detailsScroll.updateLog();
                     progressLog.selectAll();
                     progressLog.copy();
                     progressLog.deselect();

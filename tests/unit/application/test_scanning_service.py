@@ -232,6 +232,29 @@ def test_scan_result_converts_explicitly_for_the_central_state_reducer(tmp_path:
     assert applied.state.scan_issues == result.scan_result.issues
 
 
+def test_prepared_replacement_survives_copy_and_cannot_enter_another_session(tmp_path: Path) -> None:
+    path = tmp_path / "01.flac"
+    touch(path)
+    adapter = FakeReadAdapter("flac", make_read_result("Opening", "Album"))
+    result = ScanLibraryService(FakeRegistry({path: adapter})).scan_library(
+        operation_id="SCAN-ready", base_session_revision=0, base_library_revision=0, root=tmp_path,
+    )
+    initial = SessionState(root=None)
+    envelope = ScanResultEnvelope.from_scan_library_result(result, complete_for=initial)
+    started = begin_operation(initial, "SCAN-ready", OperationKind.SCAN, ())
+    applied = apply_scan_result(started, replace(envelope))
+
+    assert applied.status is ResultApplicationStatus.APPLIED
+    assert applied.state.active_operation is None
+    assert applied.state.selection.group_id == result.grouping_result.groups[0].group_id
+    assert applied.state.provider_cache is initial.provider_cache
+
+    unrelated = begin_operation(SessionState(root=None), "SCAN-ready", OperationKind.SCAN, ())
+    rejected = apply_scan_result(unrelated, envelope)
+    assert rejected.status is ResultApplicationStatus.STALE
+    assert rejected.state is unrelated
+
+
 def test_direct_scan_result_application_retains_existing_stale_result_rules(tmp_path: Path) -> None:
     supported = tmp_path / "01 - Opening.flac"
     touch(supported)

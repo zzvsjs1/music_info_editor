@@ -529,8 +529,9 @@ ApplicationWindow {
                         heightLimit: 90
                     }
 
-                    ProgressBar {
+                    AppProgressBar {
                         Layout.fillWidth: true
+                        Accessible.name: "Testing connection"
                         visible: settings.testRunning
                         indeterminate: true
                     }

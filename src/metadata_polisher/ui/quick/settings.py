@@ -41,7 +41,12 @@ if TYPE_CHECKING:
 HELP_TEXT = """
 <h2>Review and apply changes</h2>
 <ol>
-<li>Browse to your music folder, or enter its path and press Enter to scan it.</li>
+<li>Browse to your music folder, or enter its path and press Enter to scan it.
+The file count includes non-audio files. Once all files have been checked, the
+progress bar stays active while albums are grouped and paths are validated.
+Select Details to see the scan stages or Cancel to keep the current library.
+Long lists of scan warnings open in a preview. Choose Show all to read them
+or Copy all to copy the full list.</li>
 <li>Click an album to see its tracks. Double-click it or press Enter to move into the track list.
 Click a track to select it. Double-click a track or press Enter to open Metadata review.</li>
 <li>Select a field. Press Enter to read and copy full values.

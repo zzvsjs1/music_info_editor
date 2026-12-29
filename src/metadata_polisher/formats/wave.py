@@ -10,7 +10,7 @@ from mutagen.wave import WAVE
 from metadata_polisher.domain.errors import Issue, MediaErrorCode
 from metadata_polisher.domain.media import MediaReadResult, StreamInfo
 from metadata_polisher.domain.metadata import MetadataChange, MetadataField, MetadataSnapshot
-from metadata_polisher.formats.base import MediaFormatError, VerificationResult
+from metadata_polisher.formats.base import MediaFormatError, PreparedRead, VerificationResult
 from metadata_polisher.formats.id3_codec import Id3TagCodec
 from metadata_polisher.formats.id3_policy import snapshot_id3, validate_loaded_frames, verify_preserved_frames
 
@@ -108,6 +108,10 @@ class WaveAdapter:
         self._loader(path)
         return True
 
+    def prepare_scan(self, path: Path) -> PreparedRead:
+        audio = self._loader(path)
+        return PreparedRead(self.format_id, lambda: self._decode(path, audio))
+
     def read(self, path: Path) -> MediaReadResult:
         try:
             audio = self._loader(path)
@@ -119,6 +123,9 @@ class WaveAdapter:
                 cause=error,
             ) from error
 
+        return self._decode(path, audio)
+
+    def _decode(self, path: Path, audio: _WaveFile) -> MediaReadResult:
         # WAVE.add_tags() creates Mutagen's container-aware _WaveID3 object, so a
         # temporary plain ID3 is used only for non-mutating reads of tagless files.
         tags = audio.tags if audio.tags is not None else _empty_id3()

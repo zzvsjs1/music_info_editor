@@ -16,6 +16,7 @@ from metadata_polisher.ui.quick.apply import QuickApply
 from metadata_polisher.ui.quick.backend import QuickBackend
 from metadata_polisher.ui.quick.lookup import QuickLookup
 from tests.ui.helpers import ControlledExecutor, changed_local_session
+from tests.ui.rendering import wait_for_frame
 from tests.ui.test_quick_apply import ResultService
 from tests.unit.application.test_lookup_service import (
     LookupFakeProvider,
@@ -182,10 +183,9 @@ def test_progress_log_follows_latest_events_until_the_reader_scrolls_back(error_
 
     try:
         _start_scan(backend)
-        toggle = next(item for item in progress.findChildren(QQuickItem)
-                      if item.property("text") == "Show details" and item.property("checkable"))
-        toggle.setProperty("checked", True)
-        qtbot.wait(80)
+        backend.showProgress()
+        qtbot.waitUntil(progress.isExposed)
+        wait_for_frame(progress)
         details = progress.findChild(QQuickItem, "progressLog")
         assert details is not None
         flickable = details.parentItem()
@@ -198,16 +198,21 @@ def test_progress_log_follows_latest_events_until_the_reader_scrolls_back(error_
         for index in range(80):
             backend._on_event(OperationStageChanged("ERROR-SCAN", f"Synthetic stage {index:03}"))
 
-        qtbot.wait(80)
-        bottom = float(flickable.property("contentHeight")) - flickable.height()
-        assert bottom > 0
-        assert float(flickable.property("contentY")) >= bottom - 2
+        def at_end():
+            bottom = float(flickable.property("contentHeight")) - flickable.height()
+            return bottom > 0 and float(flickable.property("contentY")) >= bottom - 2
+
+        wait_for_frame(progress)
+        qtbot.waitUntil(at_end)
+        progress.resize(progress.width(), progress.minimumHeight())
+        wait_for_frame(progress)
+        qtbot.waitUntil(at_end)
 
         # Reading an earlier message is a deliberate choice. New worker events
         # must not repeatedly pull the viewport away from the reader's place.
         flickable.setProperty("contentY", 0.0)
         backend._on_event(OperationStageChanged("ERROR-SCAN", "Synthetic final stage"))
-        qtbot.wait(80)
+        wait_for_frame(progress)
         assert abs(float(flickable.property("contentY"))) <= 2
     finally:
         for child in main.findChildren(QQuickWindow):

@@ -9,9 +9,15 @@ import pytest
 from PySide6.QtCore import QPersistentModelIndex, Qt
 from PySide6.QtTest import QSignalSpy
 
+from metadata_polisher.application.scanning import ScanLibraryStage
 from metadata_polisher.domain.metadata import FieldReadState, MetadataField
 from metadata_polisher.execution.cancellation import OperationCancelledError
-from metadata_polisher.execution.events import FileStageChanged, FileTransactionStage, OperationProgress
+from metadata_polisher.execution.events import (
+    FileStageChanged,
+    FileTransactionStage,
+    OperationProgress,
+    OperationStageChanged,
+)
 from metadata_polisher.session.state import GroupSelection, SessionState, mark_groups_requires_rescan
 from tests.ui.helpers import ControlledExecutor, make_group
 
@@ -253,6 +259,105 @@ def test_scan_is_read_only_and_clears_old_choices_only_on_success(backend, qtbot
     assert (hashlib.sha256(source.read_bytes()).hexdigest(), source.stat().st_mtime_ns) == before
 
 
+def test_scan_worker_validates_each_media_path_once_before_publishing_the_first_album(
+    backend, qtbot, tmp_path, monkeypatch,
+):
+    source = tmp_path / "01. Theme.wav"
+    with wave.open(str(source), "wb") as audio:
+        audio.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        audio.writeframes(b"\x00\x00" * 80)
+
+    unsupported = tmp_path / "02. Finale.opus"
+    unsupported.touch()
+    checked = []
+    resolve = Path.resolve
+
+    def resolve_media(path, *args, **kwargs):
+        if path in {source, unsupported}:
+            checked.append(path)
+        return resolve(path, *args, **kwargs)
+
+    assert backend.scan(str(tmp_path), False)
+    monkeypatch.setattr(Path, "resolve", resolve_media)
+    backend.executor.run_next()
+    # The controlled worker has finished. Delivering its queued result must
+    # not trigger another filesystem round trip on the UI thread.
+    assert checked.count(source) == checked.count(unsupported) == 1
+    checked.clear()
+    qtbot.waitUntil(lambda: not backend.busy)
+
+    assert backend.selectedGroupIds == [backend.session_state.groups[0].group.group_id]
+    assert backend.files.rowCount() == 1
+    assert not backend.includedFileIds
+    assert not backend.progressVisible
+    assert checked == []
+
+
+def test_scan_reports_file_discovery_and_path_checks_without_claiming_the_library_is_ready(backend, qtbot, tmp_path):
+    (tmp_path / "song.opus").touch()
+    steps = []
+    backend.progressChanged.connect(
+        lambda: steps.append((backend.progressStage, backend.progressCount, backend.progressPercent, backend.progress))
+    )
+    assert backend.scan(str(tmp_path), False)
+    backend.executor.run_next()
+    qtbot.waitUntil(lambda: not backend.busy)
+
+    assert ("Finding files", "", -1, -1.0) in steps
+    assert ("Scanning files", "1 / 1 file", 100, 1.0) in steps
+    for stage in ("Grouping files", "Checking paths", "Updating library"):
+        assert (stage, "1 / 1 file", -1, -1.0) in steps
+
+    # The file count belongs to the read phase. Later stages cannot reuse
+    # its full bar, or a large library looks stalled until validation ends.
+    names = [step[0] for step in steps]
+    assert names.index("Grouping files") < names.index("Checking paths") < names.index("Updating library")
+
+
+def test_scan_cancellation_stops_the_final_path_pass(backend, qtbot, tmp_path, monkeypatch):
+    for name in ("first.opus", "second.opus"):
+        (tmp_path / name).touch()
+
+    before = backend.session_state
+    assert backend.scan(str(tmp_path), False)
+    handle = backend.executor.pending[0][0]
+    resolve = Path.resolve
+    checked = []
+
+    def cancel_after_first_path(path, *args, **kwargs):
+        if path.parent == tmp_path:
+            checked.append(path)
+            handle.cancel()
+
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", cancel_after_first_path)
+    backend.executor.run_next()
+    qtbot.waitUntil(lambda: not backend.busy)
+    assert backend.session_state == before
+    assert backend.progressStage == "Cancelled"
+    assert checked == [tmp_path / "first.opus"]
+
+
+def test_queued_scan_does_not_discard_newer_review_or_override_cancellation(backend, qtbot, tmp_path):
+    previous_root = backend.session_state.root
+    assert backend.scan(str(tmp_path), False)
+    backend.executor.run_next()
+    current = replace(backend.session_state, revision=backend.session_state.revision + 1)
+    backend.set_state(current)
+    qtbot.waitUntil(lambda: not backend.busy)
+    assert backend.session_state.root == previous_root
+    assert "outdated" in backend.status
+    assert backend.progressStage == "Scan results discarded"
+
+    assert backend.scan(str(tmp_path), False)
+    backend.executor.run_next()
+    backend.cancelScan()
+    qtbot.waitUntil(lambda: not backend.busy)
+    assert backend.session_state.root == previous_root
+    assert backend.progressStage == "Cancelled"
+
+
 def test_empty_folder_scan_explains_what_to_choose(backend, qtbot, tmp_path):
     assert backend.scan(str(tmp_path), False)
     backend.executor.run_next()
@@ -260,6 +365,26 @@ def test_empty_folder_scan_explains_what_to_choose(backend, qtbot, tmp_path):
 
     assert "Choose a folder" in backend.status
     assert "audio files" in backend.status
+
+
+def test_cancelling_a_rescan_does_not_reopen_the_previous_library(backend, qtbot, tmp_path, monkeypatch):
+    old = backend.session_state
+    old_paths = {file.path for group in old.groups for file in group.group.files}
+    resolve = Path.resolve
+    reopened = []
+
+    def record_old_paths(path, *args, **kwargs):
+        if path in old_paths:
+            reopened.append(path)
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", record_old_paths)
+    assert backend.scan(str(tmp_path), False)
+    backend.cancelScan()
+    backend.executor.run_next()
+    qtbot.waitUntil(lambda: not backend.busy)
+    assert backend.session_state == old
+    assert not reopened
 
 
 def test_cancelled_scan_keeps_the_previous_session(backend, qtbot, tmp_path):
@@ -281,6 +406,49 @@ def test_cancelled_scan_keeps_the_previous_session(backend, qtbot, tmp_path):
     assert scope_changes.count() == 0
     assert backend.selectedFields == ["composers"]
     assert "cancel" in backend.status.lower()
+
+
+def test_scan_progress_coalesces_counts_and_keeps_completed_file_count_during_grouping(backend, qtbot, tmp_path):
+    assert backend.scan(str(tmp_path), False)
+    operation_id = backend.session_state.active_operation.operation_id
+    emit = backend.bridge.operation_event.emit
+    files = ScanLibraryStage.SCANNING_FILES
+    grouping = ScanLibraryStage.GROUPING_FILES
+    updates = []
+    backend.progressChanged.connect(lambda: updates.append(backend.progress))
+    statuses = QSignalSpy(backend.statusChanged)
+    emit(OperationStageChanged(operation_id, files))
+    assert backend.progress < 0
+
+    for current in range(362):
+        emit(OperationProgress(operation_id, files, current, 664))
+
+    # The last count must still reach QML if the next file takes a long time.
+    qtbot.waitUntil(lambda: updates[-1] == 361 / 664)
+    assert 0.0 in updates
+    assert len(updates) <= 4
+    assert statuses.count() == 2
+    assert backend.progressLog.splitlines() == ["Finding files", "Scanning files"]
+    assert backend.progressCount == "361 / 664 files"
+
+    emit(OperationProgress(operation_id, files, 664, 664))
+    assert updates[-1] == 1.0
+    emit(OperationStageChanged(operation_id, grouping))
+    emit(OperationProgress(operation_id, grouping, 0, 1))
+    assert backend.progressStage == "Grouping files"
+    assert backend.progressCount == "664 / 664 files"
+    assert backend.progress < 0 and backend.progressPercent < 0
+    assert backend.progressLog.splitlines() == ["Finding files", "Scanning files", "Grouping files"]
+
+
+def test_scan_percent_uses_exact_counts_and_only_reaches_one_hundred_at_completion(backend, tmp_path):
+    assert backend.scan(str(tmp_path), False)
+    operation_id = backend.session_state.active_operation.operation_id
+    for current, total, percent in ((0, 0, -1), (29, 100, 29), (663, 664, 99), (664, 664, 100)):
+        backend.bridge.operation_event.emit(
+            OperationProgress(operation_id, ScanLibraryStage.SCANNING_FILES, current, total)
+        )
+        assert backend.progressPercent == percent
 
 
 def test_status_and_worker_events_notify_their_bindings_without_refreshing_the_library(backend, qtbot, tmp_path):
@@ -307,7 +475,7 @@ def test_status_and_worker_events_notify_their_bindings_without_refreshing_the_l
     backend.bridge.operation_event.emit(OperationProgress(operation.operation_id, "reading", 1, 2))
     assert ("status", "Reading") in updates
     assert ("progress", 0.5) in updates
-    assert ("progressCount", "1 / 2 in this stage") in updates
+    assert ("progressCount", "1 / 2 files") in updates
     assert ("progressLog", "reading") in updates
     assert not refreshes
 

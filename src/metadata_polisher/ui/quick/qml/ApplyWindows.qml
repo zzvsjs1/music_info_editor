@@ -37,8 +37,9 @@ Item {
         }
     }
 
-    ApplicationWindow {
+    AppWindow {
         id: summaryWindow
+        appBar: summaryBar
         objectName: "applySummaryWindow"
         title: "Review changes before writing"
         width: Math.min(1024, Screen.desktopAvailableWidth - metrics.screenHorizontalMargin)
@@ -81,8 +82,10 @@ Item {
             spacing: 0
 
             AppBar {
+                id: summaryBar
                 Layout.fillWidth: true
                 visible: summaryWindow.height >= 600
+                captionInset: summaryWindow.captionInset
                 path: backend.rootPath
             }
 

@@ -1,7 +1,7 @@
 """Validated immutable session state for UI-thread ownership."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import InitVar, dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import cast
@@ -23,6 +23,7 @@ from metadata_polisher.domain.media import LocalMediaFile, UnsupportedMediaFile
 from metadata_polisher.domain.metadata import MetadataField
 from metadata_polisher.domain.release_identity import ReleaseMediumIdentity as ReleaseMediumIdentity
 from metadata_polisher.domain.review import FieldProposal, FieldReviewState
+from metadata_polisher.execution.cancellation import CancellationToken
 from metadata_polisher.infrastructure.settings import RenameSettings
 from metadata_polisher.matching.release_scoring import ReleaseRanking
 from metadata_polisher.matching.track_mapping import TrackMappingResult
@@ -708,8 +709,10 @@ class SessionState:
         repr=False,
     )
     written_files: tuple[VerifiedWriteReceipt, ...] = ()
+    _scan_origin: InitVar[SessionState | None] = field(default=None, kw_only=True)
+    cancellation: InitVar[CancellationToken | None] = field(default=None, kw_only=True)
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, _scan_origin: SessionState | None, cancellation: CancellationToken | None) -> None:
         if self.root is not None and not isinstance(self.root, Path):
             raise TypeError("root must be a Path or None")
 
@@ -768,11 +771,25 @@ class SessionState:
         if self.root is None and has_library_state:
             raise ValueError("a scan root is required when library state is present")
 
-        if self.root is not None and (supported_paths or unsupported_paths):
-            # Compare every supported and unsupported entry with the same
-            # resolved root. Do not retain filesystem results across snapshots.
+        # Navigation, review decisions and a scan's busy marker can replace
+        # GroupState wrappers while keeping the exact scanned AlbumGroups.
+        # Only those internal transforms pass their validated snapshot. An
+        # InitVar cannot carry this exemption into a later ordinary replace().
+        same_scan_library = (
+            isinstance(_scan_origin, SessionState)
+            and cancellation is None
+            and self.root is _scan_origin.root
+            and self.library_revision == _scan_origin.library_revision
+            and unsupported_files is _scan_origin.unsupported_files
+            and len(groups) == len(_scan_origin.groups)
+            and all(group.group is old.group for group, old in zip(groups, _scan_origin.groups, strict=True))
+        )
+        if self.root is not None and (supported_paths or unsupported_paths) and not same_scan_library:
             resolved_root = self.root.resolve(strict=False)
             for path in (*supported_paths, *unsupported_paths):
+                if cancellation is not None:
+                    cancellation.raise_if_cancelled()
+
                 if ".." in path.parts:
                     raise ValueError("every media path must be inside the scan root")
 
@@ -851,7 +868,7 @@ def set_selection(state: SessionState, selection: SessionSelection) -> SessionSt
 
     # Navigation changes what is visible, not the evidence a worker consumed;
     # leave semantic revisions alone so browsing does not make results stale.
-    return replace(state, selection=selection)
+    return replace(state, selection=selection, _scan_origin=state)
 
 
 def mark_groups_requires_rescan(
@@ -968,7 +985,7 @@ def begin_operation(
         ),
     )
 
-    return replace(state, active_operation=active)
+    return replace(state, active_operation=active, _scan_origin=state if kind is OperationKind.SCAN else None)
 
 
 def finish_operation(state: SessionState, operation_id: str) -> SessionState:
@@ -984,7 +1001,7 @@ def finish_operation(state: SessionState, operation_id: str) -> SessionState:
     if active is None or active.operation_id != operation_id:
         return state
 
-    return replace(state, active_operation=None)
+    return replace(state, active_operation=None, _scan_origin=state if active.kind is OperationKind.SCAN else None)
 
 
 @dataclass(frozen=True)
@@ -999,9 +1016,25 @@ class ScanResultEnvelope:
     unsupported_files: tuple[UnsupportedMediaFile, ...] = ()
     scan_issues: tuple[Issue, ...] = ()
 
+    # A worker can build the final immutable replacement while validating the
+    # scan. It never owns or mutates the live session or its provider cache.
+    _completion_cache: MemoryCache[ProviderCacheKey, ProviderCacheValue] | None = field(
+        default=None, kw_only=True, repr=False,
+    )
+    cancellation: InitVar[CancellationToken | None] = field(default=None, kw_only=True)
+    _replacement: SessionState | None = field(init=False, default=None, repr=False, compare=False)
+
     @classmethod
-    def from_scan_library_result(cls, result: ScanLibraryResult) -> ScanResultEnvelope:
-        """Convert state-independent scan output into fresh reducer-owned state."""
+    def from_scan_library_result(
+        cls, result: ScanLibraryResult, *, complete_for: SessionState | None = None,
+        cancellation: CancellationToken | None = None,
+    ) -> ScanResultEnvelope:
+        """Convert scan output into fresh groups.
+
+        With complete_for, prepare the first selection and a finished operation
+        for that session. Ordinary envelopes leave both to the caller. In either
+        case the UI reducer still checks the live operation and revisions.
+        """
         if not isinstance(result, ScanLibraryResult):
             raise TypeError("result must be a ScanLibraryResult")
 
@@ -1026,9 +1059,11 @@ class ScanResultEnvelope:
             ),
             unsupported_files=result.scan_result.unsupported_files,
             scan_issues=result.scan_result.issues,
+            _completion_cache=complete_for.provider_cache if complete_for is not None else None,
+            cancellation=cancellation,
         )
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, cancellation: CancellationToken | None) -> None:
         _validate_non_blank("operation_id", self.operation_id)
         _validate_revision("base_session_revision", self.base_session_revision)
         _validate_revision("base_library_revision", self.base_library_revision)
@@ -1068,14 +1103,24 @@ class ScanResultEnvelope:
                 "a scan result must contain fresh state without session-only overrides"
             )
 
-        # Reuse the same root, ownership, warning, and path validation as a live
-        # session. The temporary cache is discarded and never crosses this seam.
-        SessionState(
+        # SessionState checks the physical paths of all media. When completing
+        # a scan, validate the exact snapshot that the UI will publish, including
+        # its first selection and finished operation, in a single pass.
+        complete = self._completion_cache is not None
+        replacement = SessionState(
             root=self.root,
             groups=groups,
             unsupported_files=unsupported_files,
             scan_issues=scan_issues,
+            selection=GroupSelection(groups[0].group.group_id) if complete and groups else None,
+            revision=self.base_session_revision + 1,
+            library_revision=self.base_library_revision + 1,
+            provider_cache=self._completion_cache if self._completion_cache is not None else _default_provider_cache(),
+            cancellation=cancellation,
         )
+        if complete:
+            object.__setattr__(self, "_replacement", replacement)
+
         object.__setattr__(self, "groups", groups)
         object.__setattr__(self, "unsupported_files", unsupported_files)
         object.__setattr__(self, "scan_issues", scan_issues)
@@ -1212,17 +1257,22 @@ def apply_scan_result(
 
     # A scan replaces the entire library, so unlike a single-group lookup it
     # requires the complete session snapshot to remain current.
-    updated = SessionState(
-        root=envelope.root,
-        groups=envelope.groups,
-        unsupported_files=envelope.unsupported_files,
-        scan_issues=envelope.scan_issues,
-        selection=None,
-        active_operation=state.active_operation,
-        revision=state.revision + 1,
-        library_revision=state.library_revision + 1,
-        provider_cache=state.provider_cache,
-    )
+    updated = envelope._replacement
+    if updated is not None:
+        if updated.provider_cache is not state.provider_cache:
+            return _stale(state, StaleResultReason.SESSION_REVISION_CHANGED)
+    else:
+        updated = SessionState(
+            root=envelope.root,
+            groups=envelope.groups,
+            unsupported_files=envelope.unsupported_files,
+            scan_issues=envelope.scan_issues,
+            selection=None,
+            active_operation=state.active_operation,
+            revision=state.revision + 1,
+            library_revision=state.library_revision + 1,
+            provider_cache=state.provider_cache,
+        )
 
     return StateApplicationResult(
         state=updated,

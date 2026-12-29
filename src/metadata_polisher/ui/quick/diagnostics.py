@@ -2,6 +2,8 @@
 
 import json
 import logging
+from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, QUrl, Slot
@@ -9,6 +11,8 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication
 
 from metadata_polisher.application.apply import ApplyBatchResult
 from metadata_polisher.application.lookup import GroupLookupResult
+from metadata_polisher.domain.errors import Issue
+from metadata_polisher.domain.media import UnsupportedMediaFile
 from metadata_polisher.execution.events import FileFailed, ProviderFailed
 from metadata_polisher.infrastructure.diagnostic_trace import DetailedTraceSink
 from metadata_polisher.infrastructure.diagnostics import build_group_diagnostic_summary, sanitise_diagnostic_data
@@ -17,6 +21,47 @@ from metadata_polisher.matching.release_scoring import MatchEvidence
 
 if TYPE_CHECKING:
     from metadata_polisher.ui.quick.backend import QuickBackend
+
+
+_PREVIEW_WARNINGS = 4
+_PREVIEW_CHARACTERS = 2048
+
+
+@dataclass(frozen=True)
+class ScanDetails:
+    """Share one preview and one on-demand document between the two windows."""
+
+    issues: tuple[Issue, ...] = ()
+    unsupported: tuple[UnsupportedMediaFile, ...] = ()
+    failure: str = ""  # Already redacted by the terminal status handler.
+
+    def _format(self, limit: int | None = None) -> str:
+        issues = self.issues[:limit]
+        unsupported = self.unsupported if limit is None else self.unsupported[:limit - len(issues)]
+        lines = [text for issue in issues for text in (issue.message, issue.technical_detail) if text]
+
+        if unsupported:
+            lines.extend(("Unsupported files:", *(str(file.path) for file in unsupported)))
+
+        # Never cut through a credential or structured diagnostic. Select
+        # complete records first and only clip text after redaction.
+        return redact_sensitive_text("\n".join(lines))
+
+    @cached_property
+    def _first(self) -> str:
+        return self.failure or self._format(_PREVIEW_WARNINGS)
+
+    @cached_property
+    def preview(self) -> str:
+        return self._first[:_PREVIEW_CHARACTERS] + ("…" if self.truncated else "")
+
+    @property
+    def truncated(self) -> bool:
+        return len(self.issues) + len(self.unsupported) > _PREVIEW_WARNINGS or len(self._first) > _PREVIEW_CHARACTERS
+
+    @cached_property
+    def text(self) -> str:
+        return self._format() if len(self.issues) + len(self.unsupported) > _PREVIEW_WARNINGS else self._first
 
 
 class QuickDiagnostics(QObject):

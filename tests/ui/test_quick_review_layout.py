@@ -254,6 +254,7 @@ def test_expanding_details_does_not_change_review_or_write_membership(matching_f
     assert not item(review, "applyRenameButton").isEnabled()
     click_item(review, "scanDetailsButton")
     assert item(review, "reviewDiagnostics").isVisible()
+    assert item(review, "reviewMessageLabel").property("text").strip()
     click_item(review, "fieldDetailsButton")
 
     assert item(review, "fieldDetailsButton").property("text") == "Hide full values"
@@ -418,6 +419,151 @@ def test_new_rename_suggestions_and_scan_warnings_open_their_details(matching_fi
     assert item(review, "reviewDiagnostics").isVisible()
     assert "Full diagnostic" in item(review, "reviewMessageLabel").property("text")
     inside(review, item(review, "reviewApplyButton"))
+
+
+def test_scan_lists_each_warning_once_and_defers_hidden_review_text(scene, qtbot, tmp_path):  # noqa: F811
+    window, interface = scene
+    (tmp_path / "unsupported.opus").touch()
+    assert interface.scan(str(tmp_path), False)
+    interface.executor.run_next()
+    qtbot.waitUntil(lambda: not interface.busy)
+
+    review = window.findChild(QQuickWindow, "metadataReviewWindow")
+    assert not review.isVisible()
+    assert "1 warning" in interface.status
+    assert "unsupported.opus" not in interface.status
+    assert "unsupported.opus" not in interface.progressLog
+    assert item(window, "statusText").property("text").startswith("Unsupported files:")
+    assert item(window, "statusText").property("text").count("unsupported.opus") == 1
+    assert item(review, "reviewMessageLabel").property("text") == ""
+
+    open_review(window, interface)
+    label = item(review, "reviewMessageLabel")
+    assert label.property("text").count("unsupported.opus") == 1
+    click_item(review, "scanDetailsButton")
+    assert label.property("text") == ""
+
+
+def test_large_scan_details_have_a_redacted_preview_and_reopen_for_new_messages(scene, qtbot):  # noqa: F811
+    from metadata_polisher.domain.errors import Issue, MediaErrorCode
+
+    window, interface = scene
+
+    def publish(prefix):
+        issues = tuple(
+            Issue(MediaErrorCode.TAG_READ_FAILED, f"{prefix} track {n:02}", f"Parser {n:02} password=hidden")
+            for n in range(40)
+        )
+        interface.set_state(replace(interface.session_state, scan_issues=issues))
+
+    publish("First")
+    text = item(window, "statusText")
+    preview = text.property("text")
+    assert "First track 00" in preview and "First track 39" not in preview
+    assert "hidden" not in preview and "[REDACTED]" in preview
+    click_item(window, "statusTextShowAll")
+    full = text.property("text")
+    assert "hidden" not in full and "Parser 39" in full
+    assert full.count("First track") == 40
+    assert interface.scanDetails in full
+
+    # Changing selection must not format or reset the open document.
+    changes = QSignalSpy(text.textChanged)
+    diagnostics = QSignalSpy(interface.scanDetailsChanged)
+    interface.selectFile("first", False)
+    interface.selectField("title")
+    assert changes.count() == diagnostics.count() == 0
+    assert text.property("text") == full
+
+    review = open_review(window, interface)
+    label = item(review, "reviewMessageLabel")
+    assert "First track 39" not in label.property("text")
+    click_item(review, "scanDetailsButton")
+    assert not item(review, "reviewDiagnostics").isVisible()
+    publish("Next")
+    assert item(review, "reviewDiagnostics").isVisible()
+    assert "Next track 00" in label.property("text")
+    assert "Next track 39" not in text.property("text")
+    assert "First track" not in text.property("text")
+    assert "Next track 39" in interface.scanDetails
+
+
+def test_collapsed_warning_panel_reopens_on_a_new_scan_and_copies_sanitised_details(scene, qapp):  # noqa: F811
+    from metadata_polisher.domain.errors import Issue, MediaErrorCode
+
+    if qapp.platformName() != "offscreen":
+        pytest.skip("Only use Qt's isolated offscreen clipboard.")
+
+    window, interface = scene
+    window.resize(840, 580)
+    issue = Issue(MediaErrorCode.TAG_READ_FAILED, "Original warning")
+    interface.set_state(replace(interface.session_state, scan_issues=(issue,)))
+    click_item(window, "workflowDetailsButton")
+    label = item(window, "statusText")
+    assert not label.isVisible() and label.property("text") == ""
+
+    detail = 'password="never\nexpose" ' + "context " * 500 + "final line"
+    revised = replace(issue, message="New warning", technical_detail=detail)
+    interface.set_state(replace(interface.session_state, scan_issues=(revised,)))
+    assert label.isVisible() and "New warning" in label.property("text")
+    assert "final line" not in label.property("text")
+    assert "expose" not in label.property("text")
+    click_item(window, "statusTextCopyAll")
+    inside(window, item(window, "statusTextCopyAll"))
+    copied = qapp.clipboard().text()
+    assert "New warning" in copied and "final line" in copied
+    assert "never" not in copied and "expose" not in copied
+    assert "final line" not in label.property("text")
+
+
+def test_review_keeps_scan_warnings_stable_during_write_progress(scene, qtbot):  # noqa: F811
+    from metadata_polisher.domain.errors import Issue, MediaErrorCode
+    from metadata_polisher.execution.events import OperationStageChanged
+    from metadata_polisher.session.state import OperationKind
+
+    window, interface = scene
+    warnings = tuple(Issue(MediaErrorCode.TAG_READ_FAILED, f"Track {n}") for n in range(20))
+    interface.set_state(replace(interface.session_state, scan_issues=warnings))
+    review = open_review(window, interface)
+    label = item(review, "reviewMessageLabel")
+    assert QMetaObject.invokeMethod(item(review, "reviewMessageLabelShowAll"), "click")
+    assert "Track 19" in label.property("text")
+    assert interface.submit_operation("APPLY-test", OperationKind.APPLY, ("album",), lambda *_: None, lambda s, _: s)
+
+    changes = QSignalSpy(label.textChanged)
+    for n in range(10):
+        interface.bridge.operation_event.emit(OperationStageChanged("APPLY-test", f"Writing file {n}"))
+
+    assert interface.status == "Writing file 9"
+    assert "Track 19" in label.property("text")
+    assert not changes.count()
+    interface.executor.run_next()
+    qtbot.waitUntil(lambda: not interface.busy)
+
+
+def test_failed_replacement_shows_its_own_details_without_the_retained_library_warnings(scene, tmp_path):  # noqa: F811
+    from metadata_polisher.domain.errors import Issue, MediaErrorCode
+
+    window, interface = scene
+    old = Issue(MediaErrorCode.TAG_READ_FAILED, "Old library warning")
+    interface.set_state(replace(interface.session_state, scan_issues=(old,)))
+    review = open_review(window, interface)
+    assert interface.scan(str(tmp_path), False)
+    # Incomplete directory scans arrive as one exception with all file issues.
+    problem = "Could not read directory\n" + "Album [2026] / Faulty file\n" * 1200 + "Final diagnostic"
+    operation = interface.session_state.active_operation
+    interface._on_failed(operation.operation_id, OSError(problem))
+
+    assert interface.session_state.scan_issues == (old,)
+    assert not interface.busy and interface.progressFailed
+    assert problem in interface.status
+    assert "Final diagnostic" not in interface.reviewMessage
+    for host, name in ((window, "statusText"), (review, "reviewMessageLabel")):
+        preview = item(host, name).property("text")
+        assert "Could not read directory" in preview
+        assert "Old library warning" not in preview and "Final diagnostic" not in preview
+        assert QMetaObject.invokeMethod(item(host, name + "ShowAll"), "click")
+        assert "Final diagnostic" in item(host, name).property("text")
 
 
 def test_failed_filename_preview_keeps_its_validation_visible(scene, qtbot):  # noqa: F811

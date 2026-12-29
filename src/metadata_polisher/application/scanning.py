@@ -42,6 +42,8 @@ class ScanLibraryStage(StrEnum):
 
     SCANNING_FILES = "scanning_files"
     GROUPING_FILES = "grouping_files"
+    CHECKING_PATHS = "checking_paths"
+    UPDATING_LIBRARY = "updating_library"
 
 
 def _validate_non_blank(name: str, value: object) -> None:

@@ -17,7 +17,7 @@ from metadata_polisher.domain.metadata import (
     Position,
     metadata_value,
 )
-from metadata_polisher.formats.base import MediaFormatError, TagReadResult, VerificationResult
+from metadata_polisher.formats.base import MediaFormatError, PreparedRead, TagReadResult, VerificationResult
 
 
 class _Mp4Info(Protocol):
@@ -277,12 +277,22 @@ class Mp4Adapter:
     def __init__(self, loader: Mp4Loader = _load_mp4) -> None:
         self._loader = loader
 
-    def can_handle(self, path: Path) -> bool:
+    def _probe_audio(self, path: Path) -> _Mp4File | None:
         audio = self._loader(path)
 
         # Mutagen also opens video-only MP4 containers. A non-empty audio codec
         # proves that its parser found the audio track supported by this adapter.
-        return bool(audio.info.codec)
+        return audio if audio.info.codec else None
+
+    def can_handle(self, path: Path) -> bool:
+        return self._probe_audio(path) is not None
+
+    def prepare_scan(self, path: Path) -> PreparedRead | None:
+        audio = self._probe_audio(path)
+        if audio is None:
+            return None
+
+        return PreparedRead(self.format_id, lambda: self._decode(audio))
 
     def read(self, path: Path) -> MediaReadResult:
         try:
@@ -295,6 +305,9 @@ class Mp4Adapter:
                 cause=error,
             ) from error
 
+        return self._decode(audio)
+
+    def _decode(self, audio: _Mp4File) -> MediaReadResult:
         tags = cast(Mapping[str, object] | None, audio.tags)
         states: dict[MetadataField, FieldReadState] = {}
         issues: list[Issue] = []

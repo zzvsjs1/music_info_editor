@@ -4,8 +4,9 @@ import QtQuick.Layouts
 import QtQuick.Templates as T
 import QtQuick.Window
 
-ApplicationWindow {
+AppWindow {
     id: reviewWindow
+    appBar: reviewBar
 
     required property QtObject backend
     // Qt can mark both a parent window and its transient review active.
@@ -20,12 +21,14 @@ ApplicationWindow {
     readonly property int inset: width < 760 ? 12 : 18
     readonly property bool scanFailed: backend.progressFailed && backend.progressKind === "scan"
     property bool layoutReady: false
-    property int retainedWidth: metrics.reviewWidth
-    property int retainedHeight: metrics.reviewHeight
     property string filenameContext: ""
-    readonly property string diagnosticContext: backend.scanSummary + backend.scanDetails
-        + (scanFailed ? backend.status : "")
-    onDiagnosticContextChanged: diagnosticsToggle.checked = backend.scanHasWarnings || scanFailed
+    onScanFailedChanged: diagnosticsToggle.checked = backend.scanHasWarnings || scanFailed
+    Connections {
+        target: reviewWindow.backend
+        function onScanDetailsChanged() {
+            diagnosticsToggle.checked = reviewWindow.backend.scanHasWarnings || reviewWindow.scanFailed;
+        }
+    }
     signal helpRequested()
 
     UiMetrics {
@@ -99,7 +102,7 @@ ApplicationWindow {
         // size when the platform detaches and reattaches a hidden window.
         width = Math.min(metrics.reviewWidth, Screen.desktopAvailableWidth - metrics.screenHorizontalMargin);
         height = Math.min(metrics.reviewHeight, Screen.desktopAvailableHeight - metrics.screenVerticalMargin);
-        backend.layoutUi.restoreWindow(reviewWindow, "MetadataReviewWindow");
+        backend.layoutUi.watchWindow(reviewWindow, "MetadataReviewWindow");
         const widths = backend.layoutUi.columnWidths(
             "MainWindow/diffTableView", reviewTable.scaledWidths(metrics.reviewColumns));
         const hidden = backend.layoutUi.hiddenColumns(
@@ -108,37 +111,15 @@ ApplicationWindow {
             });
         reviewTable.resetColumns(widths, hidden);
         layoutReady = true;
-        retainedWidth = width;
-        retainedHeight = height;
     }
 
     function captureLayout() {
-        backend.layoutUi.captureWindow(reviewWindow, "MetadataReviewWindow");
         backend.layoutUi.saveColumns("MainWindow/diffTableView", reviewTable.storedWidths(), reviewTable.hiddenColumns);
     }
 
-    onWidthChanged: {
-        if (layoutReady && visible) {
-            retainedWidth = width;
-        }
-    }
-
-    onHeightChanged: {
-        if (layoutReady && visible) {
-            retainedHeight = height;
-        }
-    }
-
-    onClosing: {
-        retainedWidth = width;
-        retainedHeight = height;
-        captureLayout();
-        backend.closeReview();
-    }
+    onClosing: backend.closeReview()
     onVisibleChanged: {
         if (visible) {
-            width = retainedWidth;
-            height = retainedHeight;
             raise();
             requestActivate();
         } else if (layoutReady) {
@@ -150,8 +131,6 @@ ApplicationWindow {
         visibility = visible ? Window.Windowed : Window.Hidden;
         width = Math.min(metrics.reviewWidth, Screen.desktopAvailableWidth - metrics.screenHorizontalMargin);
         height = Math.min(metrics.reviewHeight, Screen.desktopAvailableHeight - metrics.screenVerticalMargin);
-        retainedWidth = width;
-        retainedHeight = height;
         reviewTable.resetColumns(reviewTable.scaledWidths(metrics.reviewColumns), metrics.hiddenReviewColumns);
     }
 
@@ -227,8 +206,10 @@ ApplicationWindow {
         spacing: 0
 
         AppBar {
+            id: reviewBar
             Layout.fillWidth: true
             visible: reviewWindow.height >= 620
+            captionInset: reviewWindow.captionInset
             path: backend.libraryLoaded ? backend.rootPath : ""
         }
 
@@ -717,25 +698,19 @@ ApplicationWindow {
                     ToolTip.text: text
                     HoverHandler { id: scanHover }
                 }
-                AppScrollView {
+                ScanMessages {
                     objectName: "reviewDiagnostics"
+                    backend: reviewWindow.backend
+                    textName: "reviewMessageLabel"
+                    accessibleName: "Scan and review diagnostics"
+                    message: reviewWindow.backend.reviewMessage || (reviewWindow.backend.scanHasWarnings ? "" : "No scan warnings.")
                     implicitHeight: metrics.diagnosticHeight
                     height: metrics.diagnosticHeight
                     Layout.fillWidth: true
                     Layout.preferredHeight: metrics.diagnosticHeight
                     Layout.minimumHeight: metrics.diagnosticHeight
                     Layout.maximumHeight: metrics.diagnosticHeight
-                    visible: diagnosticsToggle.checked
-                    clip: true
-                    contentWidth: availableWidth
-                    TextArea {
-                        objectName: "reviewMessageLabel"
-                        text: backend.scanDetails + (backend.status.length ? "\n" + backend.status : "")
-                        readOnly: true
-                        selectByMouse: true
-                        wrapMode: TextEdit.WrapAnywhere
-                        Accessible.name: "Scan and review diagnostics"
-                    }
+                    visible: reviewWindow.visible && diagnosticsToggle.checked
                 }
             }
         }
